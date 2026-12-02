@@ -109,28 +109,33 @@ actor APIClient {
         let data: T
     }
 
-    /// Extracts the most useful error message the server gave us.
+    /// Extracts the error code and the most useful error message the server gave us.
     ///
-    /// Precedence — `message`, then `error`, then the joined `errors[].message`
-    /// validation array, then the raw body, then a status fallback. This ordering
-    /// exists so the caller always sees the server's actual response rather than a
-    /// generic string; it mirrors the Dart client and must not regress.
+    /// The API (backend PR #199 and later) sends
+    /// `{"error": "...", "errors": [{"code": "...", "message": "..."}]}`. Older backends
+    /// send `{"error": "..."}` or `{"message": "..."}`, and validation errors
+    /// `{"errors": [{"path": "...", "message": "..."}]}`.
+    ///
+    /// Message precedence: the joined `errors[].message`, then `message`, then `error`,
+    /// then the raw body, then a status fallback. The code is `errors[0].code`, then a
+    /// top-level `code`. It mirrors the Dart client. A value of an unexpected type is
+    /// skipped, so an unknown shape cannot fail the parse.
     static func decodeError(statusCode: Int, body: Data) -> PushFireError {
         let raw = String(data: body, encoding: .utf8)
         var message = ""
         var code: String?
 
         if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-            if let value = json["message"] as? String {
-                message = value
-            } else if let value = json["error"] as? String {
-                message = value
-            } else if let joined = joinValidationErrors(json["errors"]) {
+            if let joined = joinValidationErrors(json["errors"]) {
                 message = joined
+            } else if let value = json["message"] as? String, !value.isEmpty {
+                message = value
+            } else if let value = json["error"] as? String, !value.isEmpty {
+                message = value
             } else {
                 message = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             }
-            code = json["code"] as? String
+            code = firstErrorCode(json["errors"]) ?? (json["code"] as? String)
         } else {
             message = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         }
@@ -140,6 +145,12 @@ actor APIClient {
         }
 
         return .api(message: message, code: code, statusCode: statusCode, responseBody: raw)
+    }
+
+    /// The first `code` string in an `errors` array, if any.
+    private static func firstErrorCode(_ errors: Any?) -> String? {
+        guard let list = errors as? [Any] else { return nil }
+        return list.lazy.compactMap { ($0 as? [String: Any])?["code"] as? String }.first
     }
 
     /// Joins messages from a validation-style `errors` array, e.g.

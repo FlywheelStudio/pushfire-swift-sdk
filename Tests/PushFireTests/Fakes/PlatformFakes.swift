@@ -179,3 +179,10 @@ final class FakeLifecycleObserver: AppLifecycleObserver, @unchecked Sendable {
         continuation.yield(())
     }
 }
+
+/// A `lastRegisteredAt` value of "now", for fixtures that model a device registered in the
+/// last 24 hours. Without it the daily re-register check (0.2.0) sends a register-device
+/// call that those tests do not expect.
+var recentRegistration: String {
+    String(Int64((Date().timeIntervalSince1970 * 1000).rounded(.down)))
+}

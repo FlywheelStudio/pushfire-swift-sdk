@@ -407,6 +407,31 @@ try await PushFire.configure(
 equivalent of the Flutter SDK's `getFcmTokenOverride` escape hatch, for apps that need custom
 token acquisition instead of the default Firebase-backed one.
 
+## Device registration and recovery
+
+The SDK keeps the device registered without app code:
+
+- **Daily re-register.** The SDK calls `register-device` at least once every 24 hours, even
+  when the push token and the permission did not change. It checks on `configure`, on a
+  push-token refresh, and when the app becomes active. The call is idempotent for the same
+  token. It also tells PushFire that the token is still in use, so PushFire does not remove
+  the device as dead.
+- **Device not found.** If PushFire answers `404` with code `device_not_found` (or a "device
+  not found" message from an older backend) to `update-device`, `login-subscriber`,
+  `logout-subscriber` or `setNotificationEnabled`, the SDK clears the stored device id,
+  registers the device again with the current token, and retries the request once with the
+  new id. It never retries more than once. After a failed recovery, it waits 30 seconds,
+  doubling up to 1 hour, before it tries again.
+- **Subscriber removed on the server.** If `register-device` reports that this device now
+  belongs to a different subscriber (for example after you erase the subscriber on the
+  server), the SDK clears the cached subscriber and emits `.subscriberLoggedOut`. It does not
+  log the subscriber in again by itself. Call `login` again if the user is still signed in.
+- **Logout after an erase.** If the server answers `subscriber_device_not_found`, the device
+  is already detached from that subscriber. `logout()` clears the local session and does not
+  throw.
+
+`PushFireError.isDeviceNotFound` and `isSubscriberDeviceNotFound` classify these responses.
+
 ## Error handling
 
 Every throwing SDK call throws `PushFireError`:
@@ -441,7 +466,9 @@ public enum PushFireError: Error, Sendable {
   Check `domain` before branching on `code`: the pair is only meaningful for errors with
   an `NSError` representation, which every `URLSession` failure has.
 - `api` — a non-2xx response from the PushFire API, carrying the server's message, error
-  code, HTTP status, and raw response body.
+  code, HTTP status, and raw response body. The SDK reads `errors[].code` and
+  `errors[].message`, and falls back to the top-level `message` and `error` fields of older
+  backends.
 
 ```swift
 do {
@@ -465,6 +492,8 @@ by `PushFireConfiguration.userDefaultsSuiteName` — under these keys:
 - `pushfire_subscriber_id` — the logged-in subscriber's PushFire id.
 - `pushfire_last_permission_status` — the last-observed OS notification permission.
 - `pushfire_notification_preference` — the PushFire notification preference.
+- `pushfire_last_registered_at` — when `register-device` last succeeded (milliseconds since
+  the epoch, as a string). The Flutter SDK uses the same key.
 
 `UserDefaults` storage is an unencrypted plist inside the app container. It is readable on
 a jailbroken device and is included in unencrypted device backups. Setting

@@ -356,6 +356,14 @@ the app returns to the foreground; `syncNotificationPermission()` forces that sy
 PushFire preference off, a later OS re-grant does not turn it back on automatically — the
 app's own preference wins.
 
+## Device recovery (automatic, do not reimplement)
+
+The SDK calls `register-device` at least once every 24 hours, and on a `404 device_not_found`
+it re-registers and retries the request once. If the server moved the device to another
+subscriber (for example after an erase), the SDK clears the cached subscriber and emits
+`.subscriberLoggedOut`; call `login` again if the user is still signed in.
+`PushFireError.isDeviceNotFound` / `isSubscriberDeviceNotFound` classify these 404s.
+
 ## Error handling
 
 ```swift
