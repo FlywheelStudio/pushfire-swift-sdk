@@ -13,7 +13,7 @@ In Xcode, File → Add Package Dependencies, and enter:
 https://github.com/FlywheelStudio/pushfire-swift-sdk
 ```
 
-Choose "Up to Next Major Version" from `0.1.0`, and add the `PushFire` library. Add
+Choose "Up to Next Major Version" from `0.2.0`, and add the `PushFire` library. Add
 `PushFireFirebaseAuth` or `PushFireSupabaseAuth` as well only if you want subscribers
 logged in automatically from your auth state.
 
@@ -21,7 +21,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.1.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.2.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
