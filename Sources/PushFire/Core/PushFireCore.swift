@@ -100,6 +100,7 @@ actor PushFireCore {
 
     /// Registers the device and starts the background observers.
     func start() async {
+        await observeRegisteredSubscriber()
         await autoRegisterDevice()
         observeTokenRefresh()
         observeForeground()
@@ -119,6 +120,18 @@ actor PushFireCore {
         // SDK's dispose() closing its http client.
         transport.close()
         logger.info("SDK shut down")
+    }
+
+    /// Clears a cached subscriber that register-device says this device no longer
+    /// belongs to, and tells the app with `.subscriberLoggedOut`.
+    func observeRegisteredSubscriber() async {
+        let subscriberService = self.subscriberService
+        let broadcaster = self.broadcaster
+        await deviceService.setRegisteredSubscriberObserver { subscriberId in
+            if await subscriberService.handleRegisteredSubscriber(subscriberId) {
+                await broadcaster.emit(.subscriberLoggedOut)
+            }
+        }
     }
 
     private func autoRegisterDevice() async {
@@ -388,6 +401,20 @@ actor PushFireCore {
     func syncNotificationPermission() async -> NotificationStatus {
         if let updated = await coalescedPermissionCheck() {
             await broadcaster.emit(.deviceRegistered(updated))
+        } else if await deviceService.deviceId() != nil,
+            await deviceService.isRegistrationDue()
+        {
+            // An app can stay alive for days. Run the daily re-register on foreground
+            // too, not only at start and on token refresh.
+            logger.info("Daily device re-registration is due on foreground")
+            do {
+                if let registered = try await deviceService.registerDevice() {
+                    device = registered
+                    await broadcaster.emit(.deviceRegistered(registered))
+                }
+            } catch {
+                logger.warning("Daily device re-registration failed", error)
+            }
         }
         return await deviceService.notificationStatus()
     }

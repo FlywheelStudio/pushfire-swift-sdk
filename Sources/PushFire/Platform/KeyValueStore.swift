@@ -18,6 +18,9 @@ enum StorageKey {
     static let notificationPreference = "pushfire_notification_preference"
     static let subscriberId = "pushfire_subscriber_id"
     static let subscriberData = "pushfire_subscriber_data"
+    /// When register-device last succeeded: milliseconds since the epoch, as a string.
+    /// The Flutter SDK uses the same key and format.
+    static let lastRegisteredAt = "pushfire_last_registered_at"
 }
 
 /// The live store, backed by `UserDefaults`.

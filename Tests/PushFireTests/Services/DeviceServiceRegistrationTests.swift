@@ -60,6 +60,7 @@ private func makeService(
     let transport = FakeTransport(responses: [])
     let store = FakeStore([
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "fcm-token",
         StorageKey.lastPermissionStatus: true,
         StorageKey.notificationPreference: true,
@@ -77,6 +78,7 @@ private func makeService(
     let transport = FakeTransport(response: .ok("{}"))
     let store = FakeStore([
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "old-token",
         StorageKey.lastPermissionStatus: true,
         StorageKey.notificationPreference: true,
@@ -100,6 +102,7 @@ private func makeService(
     let transport = FakeTransport(response: .ok("{}"))
     let store = FakeStore([
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "fcm-token",
         StorageKey.lastPermissionStatus: false,
         StorageKey.notificationPreference: true,
@@ -124,6 +127,7 @@ private func makeService(
     let transport = FakeTransport(responses: [])
     let store = FakeStore([
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "fcm-token",
         StorageKey.lastPermissionStatus: true,
         StorageKey.notificationPreference: false,
@@ -236,6 +240,7 @@ private func makeService(
 @Test func clearDeviceDataRemovesAllDeviceKeys() async throws {
     let store = FakeStore([
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "fcm-token",
         StorageKey.lastPermissionStatus: true,
         StorageKey.notificationPreference: false,

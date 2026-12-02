@@ -56,23 +56,44 @@ actor SubscriberService {
     ) async throws -> Subscriber {
         logger.info("Starting subscriber login: \(externalId)")
 
-        guard let deviceId = await deviceService.deviceId() else {
+        guard let storedDeviceId = await deviceService.deviceId() else {
             throw PushFireError.subscriber(
                 "Device is not registered yet, so the subscriber cannot be logged in"
             )
         }
 
-        let response: IdentifierResponse = try await apiClient.send(
-            .loginSubscriber,
-            body: LoginBody(
-                deviceId: deviceId,
-                externalId: externalId,
-                name: name,
-                email: email,
-                phone: phone,
-                metadata: metadata
+        // Built per attempt, so a retry carries the new device id.
+        let apiClient = self.apiClient
+        let send: @Sendable (String) async throws -> IdentifierResponse = { id in
+            try await apiClient.send(
+                .loginSubscriber,
+                body: LoginBody(
+                    deviceId: id,
+                    externalId: externalId,
+                    name: name,
+                    email: email,
+                    phone: phone,
+                    metadata: metadata
+                )
             )
-        )
+        }
+
+        var deviceId = storedDeviceId
+        let response: IdentifierResponse
+        do {
+            response = try await send(storedDeviceId)
+        } catch let error as PushFireError where error.isDeviceNotFound {
+            // The server deleted the device (an erase, a dead-token purge or
+            // delete-device). Register again and retry the login once.
+            logger.warning("Device \(storedDeviceId) not found on the server - re-registering")
+            let (newDeviceId, retried) = try await deviceService.recoverAndRetry(error) {
+                recovered in
+                let id = recovered.id ?? storedDeviceId
+                return (id, try await send(id))
+            }
+            deviceId = newDeviceId
+            response = retried
+        }
 
         guard let subscriberId = response.resolvedSubscriberId else {
             throw PushFireError.subscriber(
@@ -151,6 +172,20 @@ actor SubscriberService {
                 .logoutSubscriber,
                 body: LogoutBody(deviceId: deviceId, subscriberId: subscriberId)
             )
+        } catch let error as PushFireError where error.isSubscriberDeviceNotFound {
+            // The device no longer belongs to this subscriber (for example after a
+            // server-side erase). The server is already logged out, so clear and finish.
+            logger.info("Device is no longer linked to the subscriber - clearing locally")
+        } catch let error as PushFireError where error.isDeviceNotFound {
+            // The device is gone. A new registration attaches it to an anonymous
+            // subscriber, which is the logged-out state, so the logout is not retried.
+            logger.warning("Device \(deviceId) not found on the server - re-registering")
+            clear()
+            do {
+                try await deviceService.recoverAndRetry(error) { _ in }
+            } catch {
+                logger.warning("Re-registration after logout failed", error)
+            }
         } catch {
             clear()
             throw error
@@ -158,6 +193,25 @@ actor SubscriberService {
 
         clear()
         logger.info("Subscriber logout completed")
+    }
+
+    /// Compares the subscriber id that register-device returned with the cached one.
+    ///
+    /// A different id means the server moved the device to another subscriber: the
+    /// cached subscriber was erased, the device was deleted and registered again, or
+    /// another session logged out. The cached subscriber is then stale, so it is
+    /// cleared. The SDK does not log in again by itself: that would recreate a
+    /// subscriber that was erased on purpose.
+    ///
+    /// Returns true when the cached subscriber was cleared.
+    func handleRegisteredSubscriber(_ subscriberId: String?) -> Bool {
+        guard let subscriberId, let cached = self.subscriberId(), cached != subscriberId
+        else { return false }
+        logger.warning(
+            "Device now belongs to subscriber \(subscriberId), not the cached subscriber "
+                + "\(cached) - clearing the cached subscriber")
+        clear()
+        return true
     }
 
     // MARK: - Local state

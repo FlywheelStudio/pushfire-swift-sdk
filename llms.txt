@@ -9,7 +9,7 @@ This file provides AI context for integrating the PushFire Swift SDK into iOS ap
 ## Package information
 
 - **Repository**: https://github.com/FlywheelStudio/pushfire-swift-sdk
-- **Version**: `0.1.0`
+- **Version**: `0.2.0`
 - **Platform**: iOS 16.0+
 - **Swift tools version**: 6.0
 - **Products**: `PushFire` (core), `PushFireFirebaseAuth`, `PushFireSupabaseAuth`
@@ -24,7 +24,7 @@ Messaging, which needs a Firebase project with an iOS app configured and
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.1.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.2.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -104,7 +104,7 @@ try await PushFire.configure(
 
 ```swift
 public final class PushFire: Sendable {
-    public static let sdkVersion: String  // "0.1.0"
+    public static let sdkVersion: String  // "0.2.0"
     public static func configure(_ configuration: PushFireConfiguration, authProvider: (any AuthProvider)? = nil, pushTokenProvider: (any PushTokenProvider)? = nil) async throws
     public static var shared: PushFire { get throws }  // throws .notInitialized until configured
     public static var isConfigured: Bool { get }
@@ -355,6 +355,14 @@ the app returns to the foreground; `syncNotificationPermission()` forces that sy
 (typically right after `openNotificationSettings()`). If the app previously turned the
 PushFire preference off, a later OS re-grant does not turn it back on automatically — the
 app's own preference wins.
+
+## Device recovery (automatic, do not reimplement)
+
+The SDK calls `register-device` at least once every 24 hours, and on a `404 device_not_found`
+it re-registers and retries the request once. If the server moved the device to another
+subscriber (for example after an erase), the SDK clears the cached subscriber and emits
+`.subscriberLoggedOut`; call `login` again if the user is still signed in.
+`PushFireError.isDeviceNotFound` / `isSubscriberDeviceNotFound` classify these 404s.
 
 ## Error handling
 

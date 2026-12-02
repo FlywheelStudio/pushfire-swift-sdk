@@ -33,6 +33,7 @@ private func registeredStore(
 ) -> FakeStore {
     var values: [String: Any] = [
         StorageKey.deviceId: "dev_1",
+        StorageKey.lastRegisteredAt: recentRegistration,
         StorageKey.fcmToken: "fcm-token",
         StorageKey.lastPermissionStatus: lastPermission,
     ]
@@ -46,7 +47,10 @@ private func registeredStore(
 
 @Test func syncPersistsCurrentWhenNoLastStatus() async throws {
     let transport = FakeTransport(responses: [])
-    let store = FakeStore([StorageKey.deviceId: "dev_1", StorageKey.fcmToken: "fcm-token"])
+    let store = FakeStore([
+        StorageKey.deviceId: "dev_1", StorageKey.fcmToken: "fcm-token",
+        StorageKey.lastRegisteredAt: recentRegistration,
+    ])
     let service = makeService(
         transport: transport,
         store: store,
