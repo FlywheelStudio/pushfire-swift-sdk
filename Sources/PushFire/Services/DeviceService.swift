@@ -53,6 +53,32 @@ actor DeviceService {
     /// register-device, creating two device rows with one permanently orphaned.
     private var registrationTask: Task<Device?, any Error>?
 
+    /// The longest time between two register-device calls. The backend marks a device
+    /// whose push token fails as invalidated; register-device clears the mark, so a
+    /// device that calls it daily is not purged as dead while the app is in use.
+    static let reRegisterInterval: TimeInterval = 24 * 60 * 60
+    /// The first wait after a failed device recovery. It doubles on each further
+    /// failure, up to `maxRecoveryBackoff`.
+    static let initialRecoveryBackoff: TimeInterval = 30
+    static let maxRecoveryBackoff: TimeInterval = 60 * 60
+    /// How far in the future a stored registration time may be before it counts as a
+    /// clock change.
+    static let futureTolerance: TimeInterval = 60
+
+    private let now: @Sendable () -> Date
+    private let recoveryDelay: PollInterval
+    private var recoveryFailures = 0
+    private var recoveryBlockedUntil: Date?
+
+    /// Called after every successful register-device call with the subscriber id the
+    /// server returned for this device. `PushFireCore` uses it to drop a cached
+    /// subscriber that the device no longer belongs to.
+    private var registeredSubscriberObserver: (@Sendable (String?) async -> Void)?
+
+    func setRegisteredSubscriberObserver(_ observer: (@Sendable (String?) async -> Void)?) {
+        registeredSubscriberObserver = observer
+    }
+
     init(
         apiClient: APIClient,
         config: PushFireConfiguration,
@@ -65,8 +91,12 @@ actor DeviceService {
         apnsPollAttempts: Int = DeviceService.defaultAPNSPollAttempts,
         sleeper: @escaping @Sendable (PollInterval) async -> Void = {
             try? await Task.sleep(nanoseconds: $0.nanoseconds)
-        }
+        },
+        now: @escaping @Sendable () -> Date = { Date() },
+        recoveryDelay: PollInterval = .milliseconds(1000)
     ) {
+        self.now = now
+        self.recoveryDelay = recoveryDelay
         self.apiClient = apiClient
         self.config = config
         self.store = store
@@ -127,27 +157,40 @@ actor DeviceService {
         let lastToken = store.string(forKey: StorageKey.fcmToken)
         let lastPermission = store.bool(forKey: StorageKey.lastPermissionStatus)
 
-        let registered: Device
+        var registered: Device
         if let existingId {
             if lastToken == fcmToken {
+                var calledRegister = false
                 // Compare raw OS permission against raw OS permission. The Dart compares
                 // the saved raw value against the *effective* value, so a device whose
                 // developer turned notifications off PATCHes on every launch forever.
                 if let lastPermission, lastPermission != osPermission {
                     logger.info("Permission status changed - updating device \(existingId)")
-                    registered = try await update(device.with(id: existingId))
+                    (registered, calledRegister) = try await updateRecoveringInPlace(
+                        device.with(id: existingId))
                 } else {
                     logger.info("Device already registered with id \(existingId)")
                     registered = device.with(id: existingId)
                 }
+                // Daily re-register: register-device is idempotent for the same token and
+                // clears the server's invalidated mark. Only when the token is unchanged:
+                // a POST with a new token would create a second device row.
+                if !calledRegister && isRegistrationDue() {
+                    logger.info("Daily device re-registration is due")
+                    registered = try await create(device)
+                }
             } else {
                 logger.info("Push token changed - updating device \(existingId)")
-                registered = try await update(device.with(id: existingId))
+                (registered, _) = try await updateRecoveringInPlace(device.with(id: existingId))
             }
         } else {
             logger.info("Registering new device")
             registered = try await create(device)
-            store.setBool(true, forKey: StorageKey.notificationPreference)
+            // Write the default preference on first registration only. A recovery also
+            // lands here, and must keep an existing opt-out.
+            if savedPreference == nil {
+                store.setBool(true, forKey: StorageKey.notificationPreference)
+            }
         }
 
         guard let id = registered.id else {
@@ -174,6 +217,7 @@ actor DeviceService {
         store.remove(forKey: StorageKey.fcmToken)
         store.remove(forKey: StorageKey.lastPermissionStatus)
         store.remove(forKey: StorageKey.notificationPreference)
+        store.remove(forKey: StorageKey.lastRegisteredAt)
         logger.info("Device data cleared")
     }
 
@@ -263,7 +307,15 @@ actor DeviceService {
             pushNotificationEnabled: enabled
         )
 
-        try await update(device)
+        do {
+            try await update(device)
+        } catch let error as PushFireError where error.isDeviceNotFound {
+            logger.warning("Device \(deviceId) not found on the server - re-registering")
+            // One retry, with the new id.
+            try await recoverAndRetry(error) { [self] recovered in
+                try await self.update(device.with(id: recovered.id))
+            }
+        }
 
         // Persist only after the server confirms, so a failed PATCH cannot leave local
         // and remote disagreeing.
@@ -309,17 +361,117 @@ actor DeviceService {
 
     // MARK: - Server calls
 
+    /// Whether register-device is due: never called, called more than
+    /// `reRegisterInterval` ago, or the stored time is in the future (the clock moved
+    /// back) or unreadable.
+    func isRegistrationDue() -> Bool {
+        guard let raw = store.string(forKey: StorageKey.lastRegisteredAt),
+            let millis = Int64(raw)
+        else { return true }
+        let last = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+        let current = now()
+        // A time more than a minute ahead means the clock moved back: re-register.
+        if last.timeIntervalSince(current) > Self.futureTolerance { return true }
+        return current.timeIntervalSince(last) >= Self.reRegisterInterval
+    }
+
+    /// Registers the device with register-device and records the time.
+    ///
+    /// The server answers with the device id and the id of the subscriber the device
+    /// belongs to. For a known token it returns the existing ids.
     private func create(_ device: Device) async throws -> Device {
         let response: IdentifierResponse = try await apiClient.send(
             .registerDevice,
-            body: device
+            body: device.withoutId
         )
         guard let id = response.resolvedDeviceId else {
             throw PushFireError.device(
                 "Device registration succeeded but no device id was returned"
             )
         }
+        let millis = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
+        store.setString(String(millis), forKey: StorageKey.lastRegisteredAt)
+        await registeredSubscriberObserver?(response.subscriberId ?? response.data?.subscriberId)
         return device.with(id: id)
+    }
+
+    // MARK: - Recovery
+
+    /// Throws `original` while a recent recovery failure is backing off. Otherwise waits
+    /// `recoveryDelay`.
+    private func beginRecovery(_ original: PushFireError) async throws {
+        if let blockedUntil = recoveryBlockedUntil, now() < blockedUntil {
+            logger.warning("Device recovery skipped: backing off")
+            throw original
+        }
+        if recoveryDelay.nanoseconds > 0 {
+            await sleeper(recoveryDelay)
+        }
+    }
+
+    private func recoverySucceeded() {
+        recoveryFailures = 0
+        recoveryBlockedUntil = nil
+    }
+
+    private func recoveryFailed() {
+        recoveryFailures += 1
+        let factor = pow(2.0, Double(min(recoveryFailures - 1, 16)))
+        let wait = min(Self.initialRecoveryBackoff * factor, Self.maxRecoveryBackoff)
+        recoveryBlockedUntil = now().addingTimeInterval(wait)
+    }
+
+    /// PATCH update-device. Inside a registration, recover from a 404 `device_not_found`
+    /// without re-entering `registerDevice()` (that would await this registration and
+    /// never finish): clear the id, call register-device, then retry the PATCH once with
+    /// the new id. Returns whether register-device was called.
+    private func updateRecoveringInPlace(_ device: Device) async throws -> (Device, Bool) {
+        do {
+            return (try await update(device), false)
+        } catch let error as PushFireError where error.isDeviceNotFound {
+            logger.warning("Device not found on the server - re-registering")
+            try await beginRecovery(error)
+            do {
+                store.remove(forKey: StorageKey.deviceId)
+                let registered = try await create(device)
+                if let id = registered.id {
+                    store.setString(id, forKey: StorageKey.deviceId)
+                }
+                let retried = try await update(registered)
+                recoverySucceeded()
+                return (retried, true)
+            } catch {
+                recoveryFailed()
+                throw error
+            }
+        }
+    }
+
+    /// Recovers from a 404 `device_not_found` outside a registration (login, logout,
+    /// notification preference): clears the stored device id, registers the device again
+    /// with the current token, then runs `retry` once with the new device.
+    ///
+    /// At most one recovery per operation: `retry` must not recover again. If the
+    /// registration or the retry fails, later recoveries back off exponentially and
+    /// rethrow `original` in the meantime. The stored device id stays cleared, because the
+    /// server said it does not exist; the next registration creates a new device.
+    func recoverAndRetry<T: Sendable>(
+        _ original: PushFireError,
+        _ retry: @Sendable (Device) async throws -> T
+    ) async throws -> T {
+        try await beginRecovery(original)
+        do {
+            store.remove(forKey: StorageKey.deviceId)
+            guard let device = try await registerDevice() else {
+                throw original
+            }
+            let result = try await retry(device)
+            recoverySucceeded()
+            return result
+        } catch {
+            recoveryFailed()
+            throw error
+        }
     }
 
     @discardableResult
@@ -379,5 +531,21 @@ actor DeviceService {
             }
         }
         return nil
+    }
+}
+
+extension Device {
+    /// This device with no id: the body register-device expects.
+    fileprivate var withoutId: Device {
+        Device(
+            fcmToken: fcmToken,
+            os: os,
+            osVersion: osVersion,
+            language: language,
+            manufacturer: manufacturer,
+            model: model,
+            appVersion: appVersion,
+            pushNotificationEnabled: pushNotificationEnabled
+        )
     }
 }

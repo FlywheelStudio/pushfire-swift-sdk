@@ -83,6 +83,35 @@ public enum PushFireError: Error, Sendable {
     case api(message: String, code: String?, statusCode: Int?, responseBody: String?)
 }
 
+extension PushFireError {
+    /// True when the server says the device does not exist: HTTP 404 with code
+    /// `device_not_found`, or a 404 whose message names a missing device.
+    ///
+    /// The message check keeps recovery working on backends without error codes and on
+    /// `login-subscriber`, which answers `not_found` with the message "Device not
+    /// found". "Subscriber device not found" (logout) is a different case: see
+    /// `isSubscriberDeviceNotFound`. A gateway 404 such as "Requested function was not
+    /// found" does not match.
+    public var isDeviceNotFound: Bool {
+        guard case .api(let message, let code, let statusCode, _) = self, statusCode == 404
+        else { return false }
+        if code == "device_not_found" { return true }
+        if isSubscriberDeviceNotFound { return false }
+        let text = message.lowercased()
+        return text.contains("device")
+            && (text.contains("not found") || text.contains("does not exist"))
+    }
+
+    /// True when the device exists but is not attached to the subscriber: HTTP 404 with
+    /// code `subscriber_device_not_found`, or the message "Subscriber device not found".
+    public var isSubscriberDeviceNotFound: Bool {
+        guard case .api(let message, let code, let statusCode, _) = self, statusCode == 404
+        else { return false }
+        return code == "subscriber_device_not_found"
+            || message.lowercased().contains("subscriber device not found")
+    }
+}
+
 extension PushFireError: CustomStringConvertible {
     public var description: String {
         switch self {

@@ -31,6 +31,7 @@ extension PushFireFacadeTests {
         private func registeredStore(_ extra: [String: Any] = [:]) -> FakeStore {
             var values: [String: Any] = [
                 StorageKey.deviceId: "dev_1",
+                StorageKey.lastRegisteredAt: recentRegistration,
                 StorageKey.fcmToken: "fcm-token",
             ]
             for (key, value) in extra {

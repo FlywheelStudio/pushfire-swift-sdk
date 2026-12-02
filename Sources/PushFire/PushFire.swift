@@ -10,7 +10,7 @@ import Foundation
 /// ```
 public final class PushFire: Sendable {
     /// This SDK's version, matching the released git tag.
-    public static let sdkVersion = "0.1.0"
+    public static let sdkVersion = "0.2.0"
 
     private let core: PushFireCore
 

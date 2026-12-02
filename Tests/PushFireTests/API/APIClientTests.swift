@@ -293,8 +293,10 @@ private func makeClient(_ transport: FakeTransport) -> APIClient {
     #expect(message == #"{"errors":[{"path":"data.phone"}]}"#)
 }
 
-@Test func errorMessageWinsOverBothErrorAndValidationArray() {
-    // The precedence chain mirrors the Dart client and must not regress.
+@Test func errorsArrayWinsOverMessageAndError() {
+    // Changed in 0.2.0 on purpose: backend PR #199 sends the stable `errors[]` entries
+    // plus a top-level `error` copy, so `errors[]` is read first. The Dart client
+    // changed the same way, so the two still mirror each other.
     let body = Data(
         #"{"message":"top","error":"middle","errors":[{"message":"bottom"}]}"#.utf8
     )
@@ -305,11 +307,11 @@ private func makeClient(_ transport: FakeTransport) -> APIClient {
         Issue.record("expected an api error")
         return
     }
-    #expect(message == "top")
+    #expect(message == "bottom")
 }
 
-@Test func errorFieldWinsOverTheValidationArray() {
-    let body = Data(#"{"error":"middle","errors":[{"message":"bottom"}]}"#.utf8)
+@Test func messageWinsOverErrorWhenNoErrorsArray() {
+    let body = Data(#"{"message":"top","error":"middle"}"#.utf8)
 
     let error = APIClient.decodeError(statusCode: 400, body: body)
 
@@ -317,7 +319,78 @@ private func makeClient(_ transport: FakeTransport) -> APIClient {
         Issue.record("expected an api error")
         return
     }
-    #expect(message == "middle")
+    #expect(message == "top")
+}
+
+@Test func errorFieldIsReadForTheOldShape() {
+    let body = Data(#"{"error":"Device does not exist"}"#.utf8)
+
+    let error = APIClient.decodeError(statusCode: 404, body: body)
+
+    guard case PushFireError.api(let message, let code, _, _) = error else {
+        Issue.record("expected an api error")
+        return
+    }
+    #expect(message == "Device does not exist")
+    #expect(code == nil)
+    #expect(error.isDeviceNotFound)
+}
+
+@Test func codeAndMessageAreReadFromTheNewShape() {
+    let body = Data(
+        #"{"error":"Device does not exist","errors":[{"code":"device_not_found","message":"Device does not exist"}]}"#
+            .utf8
+    )
+
+    let error = APIClient.decodeError(statusCode: 404, body: body)
+
+    guard case PushFireError.api(let message, let code, _, _) = error else {
+        Issue.record("expected an api error")
+        return
+    }
+    #expect(message == "Device does not exist")
+    #expect(code == "device_not_found")
+    #expect(error.isDeviceNotFound)
+}
+
+@Test func unknownShapesNeverFailTheParse() {
+    let bodies = [
+        #"{"error":{}}"#, #"{"errors":"nope","error":42}"#, #"{"errors":[1,null,{"code":7}]}"#,
+        "[]", "null", "",
+    ]
+    for body in bodies {
+        let error = APIClient.decodeError(statusCode: 500, body: Data(body.utf8))
+        guard case PushFireError.api(let message, _, let statusCode, _) = error else {
+            Issue.record("expected an api error for \(body)")
+            continue
+        }
+        #expect(statusCode == 500)
+        #expect(!message.isEmpty)
+    }
+}
+
+@Test func deviceNotFoundMatcherRejectsOtherNotFounds() {
+    let gateway = APIClient.decodeError(
+        statusCode: 404,
+        body: Data(#"{"code":"NOT_FOUND","message":"Requested function was not found"}"#.utf8)
+    )
+    #expect(!gateway.isDeviceNotFound)
+
+    let subscriber = APIClient.decodeError(
+        statusCode: 404,
+        body: Data(
+            #"{"errors":[{"code":"subscriber_not_found","message":"Subscriber not found"}]}"#.utf8)
+    )
+    #expect(!subscriber.isDeviceNotFound)
+
+    let logout = PushFireError.api(
+        message: "Subscriber device not found", code: nil, statusCode: 404, responseBody: nil)
+    #expect(!logout.isDeviceNotFound)
+    #expect(logout.isSubscriberDeviceNotFound)
+
+    let wrongStatus = PushFireError.api(
+        message: "Device not found", code: "device_not_found", statusCode: 400, responseBody: nil)
+    #expect(!wrongStatus.isDeviceNotFound)
 }
 
 @Test func errorFallsBackToStatusForABodyThatIsNotUTF8() {

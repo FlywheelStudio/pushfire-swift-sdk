@@ -1,29 +1,33 @@
-# PushFire Swift SDK
+# CLAUDE.md
 
-The native Swift SDK for PushFire (Swift Package Manager, iOS 16+). It registers devices with
-Firebase Cloud Messaging, logs in subscribers, manages tags and starts workflows. It calls the
-PushFire REST API at `https://api.pushfire.app/functions/v1`.
+PushFire Swift SDK (SPM package `pushfire-swift-sdk`, iOS 16+). It registers the device's FCM
+token with the PushFire API (Supabase edge functions at `https://api.pushfire.app/functions/v1/`)
+and manages the subscriber session and tags. No backend of its own.
 
 ## Commands
 
-| Task | Command |
-| --- | --- |
-| Build | `swift build` |
-| Test | `swift test` |
+See `CONTRIBUTING.md`. In short:
 
-## Codebase map
+- Lint: `xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample`
+- Build: `xcodebuild build -scheme PushFire -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
+- Test: `xcodebuild test -scheme PushFire-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
+  (count the `Test run with N tests` lines, one per bundle; never use `-only-testing`)
+- Never push a release tag: SPM versions are git tags.
 
-| Path | Purpose |
-| --- | --- |
-| `Sources/PushFire/` | The core SDK |
-| `Sources/PushFireFirebaseAuth/` | Optional: log in subscribers from Firebase Auth state |
-| `Sources/PushFireSupabaseAuth/` | Optional: log in subscribers from Supabase Auth state |
-| `Tests/` | XCTest suites |
-| `Example/` | Sample app |
+## Map
 
-## Environment variables
+- `Sources/PushFire/` - core: `PushFire.swift` (facade), `Core/` (actor, events), `API/`
+  (HTTP client, error parsing), `Services/` (device, subscriber, tag, workflow), `Models/`,
+  `Platform/` (store, permission, token, lifecycle; `Live/` implementations)
+- `Sources/PushFireFirebaseAuth/`, `Sources/PushFireSupabaseAuth/` - optional auth providers
+- `Tests/` - Swift Testing suites with fakes (no network)
+- `Example/` - sample app (XcodeGen)
 
-None. Apps pass their PushFire public key (`pf_pk_`) at setup.
+## Conventions
+
+- Base branch `dev`. Bump `PushFire.sdkVersion` and add a `CHANGELOG.md` entry per release.
+- Docs: `docs/INDEX.md`. No environment variables: the app passes the API key in
+  `PushFireConfiguration`.
 
 ## Changelog (every production release)
 
