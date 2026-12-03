@@ -468,6 +468,11 @@ actor DeviceService {
             let result = try await retry(device)
             recoverySucceeded()
             return result
+        } catch let error as PushFireError where error.isIdentityVerificationError {
+            // The device was registered again; the retry failed on identity, which a
+            // new device cannot fix. Do not back off the next recovery for it.
+            recoverySucceeded()
+            throw error
         } catch {
             recoveryFailed()
             throw error

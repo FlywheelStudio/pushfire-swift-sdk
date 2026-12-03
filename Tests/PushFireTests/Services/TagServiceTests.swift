@@ -5,7 +5,9 @@ import Testing
 
 private func makeTagService(
     transport: FakeTransport,
-    subscriberId: String? = "sub_1"
+    subscriberId: String? = "sub_1",
+    externalId: String = "u_1",
+    secureStore: FakeSecureStore = FakeSecureStore()
 ) -> TagService {
     let config = PushFireConfiguration(apiKey: "k", requestNotificationPermission: false)
     let logger = PushFireLogger(enabled: false)
@@ -14,6 +16,8 @@ private func makeTagService(
     var values: [String: Any] = [StorageKey.deviceId: "dev_1", StorageKey.fcmToken: "tok"]
     if let subscriberId {
         values[StorageKey.subscriberId] = subscriberId
+        values[StorageKey.subscriberData] =
+            #"{"id":"\#(subscriberId)","externalId":"\#(externalId)"}"#
     }
     let store = FakeStore(values)
 
@@ -32,6 +36,7 @@ private func makeTagService(
         apiClient: apiClient,
         deviceService: deviceService,
         store: store,
+        secureStore: secureStore,
         logger: logger
     )
     return TagService(

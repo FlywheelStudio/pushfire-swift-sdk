@@ -5,7 +5,7 @@ import Foundation
 /// Configure once at launch, then use `PushFire.shared` for everything else.
 ///
 /// ```swift
-/// try await PushFire.configure(PushFireConfiguration(apiKey: "your-api-key"))
+/// try await PushFire.configure(PushFireConfiguration(apiKey: "pf_pk_your_public_key"))
 /// try await PushFire.shared.login(externalId: "user_123", name: "Jane")
 /// ```
 public final class PushFire: Sendable {
@@ -150,9 +150,24 @@ public final class PushFire: Sendable {
     // MARK: - Subscribers
 
     /// Logs a subscriber in, creating them if they do not exist.
+    ///
+    /// - Parameters:
+    ///   - externalId: Your user id.
+    ///   - identityHash: The identity hash for `externalId`, computed on your server as
+    ///     HMAC-SHA256 of the external id with the project's identity secret, as 64 hex
+    ///     characters. Required when the project has identity verification on. The SDK
+    ///     stores it in the Keychain and sends it as `X-PushFire-Identity-Hash` on every
+    ///     call for this subscriber until logout. Pass nil to reuse a hash stored for the
+    ///     same `externalId`. Never ship the identity secret in the app. See
+    ///     https://www.pushfire.app/docs/guides/identity-verification.
+    /// - Throws: `PushFireError.identityVerificationRequired` or
+    ///   `.identityVerificationFailed` when the API refuses the identity. The SDK does
+    ///   not retry them. `PushFireError.configuration` when `identityHash` is not 64 hex
+    ///   characters.
     @discardableResult
     public func login(
         externalId: String,
+        identityHash: String? = nil,
         name: String? = nil,
         email: String? = nil,
         phone: String? = nil,
@@ -160,6 +175,7 @@ public final class PushFire: Sendable {
     ) async throws -> Subscriber {
         try await core.login(
             externalId: externalId,
+            identityHash: identityHash,
             name: name,
             email: email,
             phone: phone,
@@ -181,6 +197,22 @@ public final class PushFire: Sendable {
             phone: phone,
             metadata: metadata
         )
+    }
+
+    /// Stores a new identity hash without a new login.
+    ///
+    /// Use it after you rotate the identity secret, or to give an auth provider
+    /// (`FirebaseAuthProvider`, `SupabaseAuthProvider`) the hash before it logs the user
+    /// in. Later calls for that subscriber send this hash.
+    ///
+    /// - Parameters:
+    ///   - hash: The new hash, 64 hex characters. Nil removes the stored hash.
+    ///   - externalId: The user the hash was issued for. Nil means the logged-in
+    ///     subscriber.
+    /// - Throws: `PushFireError.subscriber` when `externalId` is nil and no subscriber is
+    ///   logged in. `PushFireError.configuration` when `hash` is not 64 hex characters.
+    public func setIdentityHash(_ hash: String?, externalId: String? = nil) async throws {
+        try await core.setIdentityHash(hash, externalId: externalId)
     }
 
     /// Logs the current subscriber out.
@@ -238,6 +270,14 @@ public final class PushFire: Sendable {
     // MARK: - Workflows
 
     /// Runs a workflow. Pass `at:` to schedule it instead of running immediately.
+    ///
+    /// Deprecated: create-workflow-execution needs the secret key, which must never ship
+    /// in an app. Call it from your server. Removal comes in the next major version.
+    @available(
+        *, deprecated,
+        message:
+            "Starting a workflow needs the secret key (pf_sk_). Call create-workflow-execution from your server."
+    )
     @discardableResult
     public func runWorkflow(
         _ workflowId: String,
@@ -254,6 +294,13 @@ public final class PushFire: Sendable {
     /// `createWorkflowExecution`. Without it `WorkflowExecutionRequest` is public but
     /// unreachable, and any future request field not expressible through
     /// `WorkflowRunTarget`/`at:` would have no caller.
+    ///
+    /// Deprecated for the same reason as `runWorkflow(_:for:at:)`.
+    @available(
+        *, deprecated,
+        message:
+            "Starting a workflow needs the secret key (pf_sk_). Call create-workflow-execution from your server."
+    )
     @discardableResult
     public func createWorkflowExecution(
         _ request: WorkflowExecutionRequest

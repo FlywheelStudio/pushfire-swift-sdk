@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 
 // Somewhere with async context, before anything touches `PushFire.shared`:
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key", enableLogging: true)
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key", enableLogging: true)
 )
 ```
 
@@ -77,7 +77,7 @@ With automatic auth-driven subscriber login:
 ```swift
 import PushFireFirebaseAuth
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     authProvider: FirebaseAuthProvider()
 )
 ```
@@ -85,7 +85,7 @@ try await PushFire.configure(
 ```swift
 import PushFireSupabaseAuth
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     authProvider: SupabaseAuthProvider(client: supabase)
 )
 ```
@@ -95,7 +95,7 @@ With a custom push token provider, replacing the default FirebaseMessaging-backe
 
 ```swift
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     pushTokenProvider: MyPushTokenProvider()
 )
 ```
@@ -113,7 +113,7 @@ public final class PushFire: Sendable {
 }
 
 public struct PushFireConfiguration: Sendable {
-    public let apiKey: String
+    public let apiKey: String  // the PUBLIC key, pf_pk_... Never a secret key (pf_sk_...) in an app
     public let baseURL: URL  // default https://api.pushfire.app/functions/v1/
     public let enableLogging: Bool  // default false
     public let timeout: TimeInterval  // default 30
@@ -177,6 +177,9 @@ public enum PushFireError: Error, Sendable, LocalizedError {
     case tag(String)  // tag operation failure
     case network(String, underlying: Underlying? = nil)  // timeout, offline, DNS
     case api(message: String, code: String?, statusCode: Int?, responseBody: String?)  // non-2xx API response
+    case identityVerificationRequired(message: String)  // HTTP 401 identity_verification_required: the project requires an identity hash and none was sent. Terminal, not retried
+    case identityVerificationFailed(message: String)  // HTTP 401 identity_verification_failed: the hash does not match the external id. Terminal, not retried
+    public var isIdentityVerificationError: Bool { get }
 }
 
 public struct Subscriber: Codable, Sendable, Hashable {
@@ -290,7 +293,10 @@ The `try` is required on every call because `PushFire.shared` itself throws
 ### Subscribers
 
 ```swift
-@discardableResult func login(externalId: String, name: String? = nil, email: String? = nil, phone: String? = nil, metadata: [String: JSONValue]? = nil) async throws -> Subscriber
+@discardableResult func login(externalId: String, identityHash: String? = nil, name: String? = nil, email: String? = nil, phone: String? = nil, metadata: [String: JSONValue]? = nil) async throws -> Subscriber
+// identityHash: computed on the customer's server (see "Identity verification"). nil reuses a hash stored for the same externalId.
+func setIdentityHash(_ hash: String?, externalId: String? = nil) async throws
+// stores a new hash without a new login (secret rotation), or before an auth provider logs the user in. nil removes it.
 @discardableResult func updateSubscriber(name: String? = nil, email: String? = nil, phone: String? = nil, metadata: [String: JSONValue]? = nil) async throws -> Subscriber
 func logout() async throws
 var currentSubscriber: Subscriber? { get async }
@@ -309,13 +315,13 @@ func removeTag(_ tagId: String) async throws
 @discardableResult func removeTags(_ tagIds: [String]) async throws -> BulkTagResult
 ```
 
-### Workflows
+### Workflows (deprecated: need the secret key, call create-workflow-execution from a server)
 
 ```swift
-@discardableResult func runWorkflow(_ workflowId: String, for target: WorkflowRunTarget, at date: Date? = nil) async throws -> WorkflowExecutionResponse
+@available(*, deprecated) @discardableResult func runWorkflow(_ workflowId: String, for target: WorkflowRunTarget, at date: Date? = nil) async throws -> WorkflowExecutionResponse
 // date == nil -> runs immediately; date != nil -> scheduled. workflowId and every target value must be valid UUIDs.
 
-@discardableResult func createWorkflowExecution(_ request: WorkflowExecutionRequest) async throws -> WorkflowExecutionResponse
+@available(*, deprecated) @discardableResult func createWorkflowExecution(_ request: WorkflowExecutionRequest) async throws -> WorkflowExecutionResponse
 // Escape hatch for a request built directly. runWorkflow covers the common cases.
 ```
 
@@ -356,6 +362,26 @@ the app returns to the foreground; `syncNotificationPermission()` forces that sy
 PushFire preference off, a later OS re-grant does not turn it back on automatically — the
 app's own preference wins.
 
+## Identity verification
+
+New PushFire projects require it; existing projects until 2027-12-03. The customer's server
+computes the identity hash; the app never holds the identity secret (`pfid_...`).
+
+- Hash: HMAC-SHA256, key = the identity secret string (UTF-8), message = `String(externalId)`
+  (UTF-8, no trimming or normalisation), output 64 lowercase hex characters. Node:
+  `crypto.createHmac('sha256', secret).update(String(externalId)).digest('hex')`.
+- App: `try await PushFire.shared.login(externalId: id, identityHash: hashFromServer)`.
+- The SDK stores the hash in the Keychain with its external id and sends it as the
+  `X-PushFire-Identity-Hash` header on login, logout, updateSubscriber and the tag calls,
+  only for that external id. `logout()` and `reset()` remove it.
+- After a secret rotation (the old secret works for 7 days): `setIdentityHash(newHash)`.
+- With `FirebaseAuthProvider` / `SupabaseAuthProvider`, auto-login sends a hash only if one is
+  stored for that user: call `setIdentityHash(hash, externalId: uid)` first, or call `login`
+  yourself. The PushFire Firebase extension can issue the hash for Firebase Auth users.
+- Do NOT compute the hash in the app and do NOT retry on `identityVerificationRequired` /
+  `identityVerificationFailed`.
+- Guide: https://www.pushfire.app/docs/guides/identity-verification
+
 ## Device recovery (automatic, do not reimplement)
 
 The SDK calls `register-device` at least once every 24 hours, and on a `404 device_not_found`
@@ -369,6 +395,8 @@ subscriber (for example after an erase), the SDK clears the cached subscriber an
 ```swift
 do {
     try await PushFire.shared.login(externalId: "user_123")
+} catch PushFireError.identityVerificationRequired, PushFireError.identityVerificationFailed {
+    // get a fresh identity hash from your server, then login(externalId:identityHash:)
 } catch PushFireError.api(let message, let code, let statusCode, _) {
     // server error: message, error code, HTTP status
 } catch {
