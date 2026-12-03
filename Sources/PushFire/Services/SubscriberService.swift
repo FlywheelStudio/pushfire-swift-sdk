@@ -5,17 +5,21 @@ actor SubscriberService {
     private let apiClient: APIClient
     private let deviceService: DeviceService
     private let store: any KeyValueStore
+    /// Holds the identity hash. The Keychain in production, never `UserDefaults`.
+    private let secureStore: any SecureStore
     private let logger: PushFireLogger
 
     init(
         apiClient: APIClient,
         deviceService: DeviceService,
         store: any KeyValueStore,
+        secureStore: any SecureStore,
         logger: PushFireLogger
     ) {
         self.apiClient = apiClient
         self.deviceService = deviceService
         self.store = store
+        self.secureStore = secureStore
         self.logger = logger
     }
 
@@ -47,14 +51,22 @@ actor SubscriberService {
     // MARK: - Session
 
     /// Logs a subscriber in, creating them if they do not exist.
+    ///
+    /// `identityHash` is sent as the identity hash and stored after a successful login.
+    /// When it is nil, a stored hash for the same `externalId` is sent instead. A stored
+    /// hash for another external id is never sent, and a successful login removes it.
     func login(
         externalId: String,
+        identityHash: String? = nil,
         name: String?,
         email: String?,
         phone: String?,
         metadata: [String: JSONValue]?
     ) async throws -> Subscriber {
         logger.info("Starting subscriber login: \(externalId)")
+
+        let passedHash = try Self.validated(identityHash)
+        let hash = passedHash ?? storedIdentityHash(for: externalId)
 
         guard let storedDeviceId = await deviceService.deviceId() else {
             throw PushFireError.subscriber(
@@ -74,7 +86,8 @@ actor SubscriberService {
                     email: email,
                     phone: phone,
                     metadata: metadata
-                )
+                ),
+                identityHash: hash
             )
         }
 
@@ -112,6 +125,14 @@ actor SubscriberService {
         )
 
         persist(subscriber)
+        // Written again even when the hash came from the store: a device recovery
+        // during this login can clear the cached subscriber and the hash with it.
+        if let hash {
+            storeIdentity(IdentityCredential(externalId: externalId, hash: hash))
+        } else {
+            // Drops a hash stored for another external id.
+            secureStore.remove(forKey: SecureStorageKey.identity)
+        }
         logger.info("Subscriber login completed: \(subscriberId)")
         return subscriber
     }
@@ -141,7 +162,8 @@ actor SubscriberService {
                 email: email,
                 phone: phone,
                 metadata: metadata
-            )
+            ),
+            identityHash: storedIdentityHash(for: current.externalId)
         )
 
         let updated = current.with(name: name, email: email, phone: phone, metadata: metadata)
@@ -160,6 +182,8 @@ actor SubscriberService {
 
         let subscriber = currentSubscriber()
         let deviceId = await deviceService.deviceId()
+        // Read before any `clear()`, which removes the hash.
+        let hash = subscriber.flatMap { storedIdentityHash(for: $0.externalId) }
 
         guard let subscriberId = subscriber?.id, let deviceId else {
             logger.warning("No subscriber or device found for logout")
@@ -170,7 +194,8 @@ actor SubscriberService {
         do {
             try await apiClient.send(
                 .logoutSubscriber,
-                body: LogoutBody(deviceId: deviceId, subscriberId: subscriberId)
+                body: LogoutBody(deviceId: deviceId, subscriberId: subscriberId),
+                identityHash: hash
             )
         } catch let error as PushFireError where error.isSubscriberDeviceNotFound {
             // The device no longer belongs to this subscriber (for example after a
@@ -212,6 +237,68 @@ actor SubscriberService {
                 + "\(cached) - clearing the cached subscriber")
         clear()
         return true
+    }
+
+    // MARK: - Identity hash
+
+    /// Stores an identity hash for `externalId`, or for the logged-in subscriber when
+    /// `externalId` is nil. A nil `hash` removes the stored hash.
+    ///
+    /// Use it after an identity-secret rotation, or before an auth provider logs the user
+    /// in, so the next call carries the new hash.
+    func setIdentityHash(_ hash: String?, externalId: String?) throws {
+        guard let hash = try Self.validated(hash) else {
+            secureStore.remove(forKey: SecureStorageKey.identity)
+            logger.info("Identity hash removed")
+            return
+        }
+        guard let externalId = externalId ?? currentSubscriber()?.externalId else {
+            throw PushFireError.subscriber(
+                "No subscriber is logged in. Pass externalId to set an identity hash before login"
+            )
+        }
+        storeIdentity(IdentityCredential(externalId: externalId, hash: hash))
+        logger.info("Identity hash stored for \(externalId)")
+    }
+
+    /// The stored identity hash, if it was issued for `externalId`.
+    func storedIdentityHash(for externalId: String) -> String? {
+        guard let credential = storedIdentity(), credential.externalId == externalId
+        else { return nil }
+        return credential.hash
+    }
+
+    /// The stored identity hash for the logged-in subscriber, if any.
+    func identityHashForCurrentSubscriber() -> String? {
+        guard let externalId = currentSubscriber()?.externalId else { return nil }
+        return storedIdentityHash(for: externalId)
+    }
+
+    private func storedIdentity() -> IdentityCredential? {
+        guard let json = secureStore.string(forKey: SecureStorageKey.identity) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(IdentityCredential.self, from: Data(json.utf8))
+    }
+
+    private func storeIdentity(_ credential: IdentityCredential) {
+        guard let data = try? JSONEncoder().encode(credential),
+            let json = String(data: data, encoding: .utf8)
+        else { return }
+        secureStore.setString(json, forKey: SecureStorageKey.identity)
+    }
+
+    /// Nil for nil or an empty string. Throws for anything that is not 64 hex characters,
+    /// because the API refuses it as a wrong hash, even while verification is off.
+    private static func validated(_ hash: String?) throws -> String? {
+        guard let hash, !hash.isEmpty else { return nil }
+        guard IdentityCredential.isValidHash(hash) else {
+            throw PushFireError.configuration(
+                "identityHash must be 64 hexadecimal characters (HMAC-SHA256 of the external "
+                    + "id, computed on your server). Never put the identity secret in the app"
+            )
+        }
+        return hash
     }
 
     // MARK: - Local state
@@ -272,6 +359,7 @@ actor SubscriberService {
     private func clear() {
         store.remove(forKey: StorageKey.subscriberId)
         store.remove(forKey: StorageKey.subscriberData)
+        secureStore.remove(forKey: SecureStorageKey.identity)
         logger.info("Subscriber data cleared")
     }
 }

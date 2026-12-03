@@ -1,5 +1,37 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Identity verification. `login(externalId:identityHash:...)` takes the identity hash your
+  server computes (HMAC-SHA256 of the external id with the project's identity secret). The
+  SDK stores it in the Keychain with the external id and sends it as the
+  `X-PushFire-Identity-Hash` header on `login-subscriber`, `logout-subscriber`,
+  `update-subscriber` and the three tag calls. It never sends a stored hash for another
+  external id. `logout()` and `reset()` remove it. The SDK does not compute the hash.
+- `setIdentityHash(_:externalId:)` stores a new hash without a new login, for a secret
+  rotation, or before an auth provider logs the user in.
+- `PushFireError.identityVerificationRequired` and `.identityVerificationFailed`, for HTTP 401
+  with code `identity_verification_required` or `identity_verification_failed`, and
+  `PushFireError.isIdentityVerificationError`. Both are terminal: no retry, and a bulk tag
+  call stops at the first one. An identity error after a device recovery does not start the
+  recovery backoff.
+- README: "Identity verification" section.
+
+### Changed
+
+- `PushFireError` has two new cases. A `switch` over `PushFireError` with no `default` must
+  handle them.
+- README and doc comments: `apiKey` is the public key (`pf_pk_…`), with a warning never to
+  ship a secret key (`pf_sk_…`) in an app.
+
+### Deprecated
+
+- `runWorkflow(_:for:at:)` and `createWorkflowExecution(_:)`. Starting a workflow needs the
+  secret key; call `create-workflow-execution` from your server. The next major version
+  removes them.
+
 ## 0.2.0
 
 ### Added

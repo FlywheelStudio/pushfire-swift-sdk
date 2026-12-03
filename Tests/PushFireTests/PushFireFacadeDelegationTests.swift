@@ -44,6 +44,7 @@ extension PushFireFacadeTests {
         private func install(
             _ responses: [FakeTransport.Response],
             store: FakeStore = FakeStore(),
+            secureStore: FakeSecureStore = FakeSecureStore(),
             permissions: FakePermissionProvider = FakePermissionProvider(status: .authorized),
             tokens: FakeTokenProvider = FakeTokenProvider(),
             lifecycle: FakeLifecycleObserver = FakeLifecycleObserver()
@@ -55,6 +56,7 @@ extension PushFireFacadeTests {
                         apiKey: "k", requestNotificationPermission: false),
                     transport: transport,
                     store: store,
+                    secureStore: secureStore,
                     deviceInfo: FakeDeviceInfoProvider(),
                     permissions: permissions,
                     tokens: tokens,
