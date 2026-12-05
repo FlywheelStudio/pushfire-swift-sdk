@@ -18,7 +18,8 @@ struct SystemDeviceInfoProvider: DeviceInfoProvider {
                 language: Locale.current.identifier,
                 manufacturer: "Apple",
                 model: device.model,
-                appVersion: version ?? "unknown"
+                appVersion: version ?? "unknown",
+                timezone: TimeZone.current.identifier
             )
         }
     }

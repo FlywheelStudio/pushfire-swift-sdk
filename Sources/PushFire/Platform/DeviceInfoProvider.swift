@@ -8,6 +8,8 @@ struct DeviceInfo: Sendable, Equatable {
     let manufacturer: String
     let model: String
     let appVersion: String
+    /// The IANA time zone identifier, such as `Europe/Madrid`.
+    let timezone: String
 }
 
 /// Supplies device attributes.

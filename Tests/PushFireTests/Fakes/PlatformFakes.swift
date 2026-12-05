@@ -39,7 +39,8 @@ struct FakeDeviceInfoProvider: DeviceInfoProvider {
         language: "en_US",
         manufacturer: "Apple",
         model: "iPhone",
-        appVersion: "1.0.0"
+        appVersion: "1.0.0",
+        timezone: "Europe/Madrid"
     )
 
     func deviceInfo() async -> DeviceInfo { info }
