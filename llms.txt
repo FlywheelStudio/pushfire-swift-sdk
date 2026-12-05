@@ -9,7 +9,7 @@ This file provides AI context for integrating the PushFire Swift SDK into iOS ap
 ## Package information
 
 - **Repository**: https://github.com/FlywheelStudio/pushfire-swift-sdk
-- **Version**: `0.2.0`
+- **Version**: `0.3.0`
 - **Platform**: iOS 16.0+
 - **Swift tools version**: 6.0
 - **Products**: `PushFire` (core), `PushFireFirebaseAuth`, `PushFireSupabaseAuth`
@@ -24,7 +24,7 @@ Messaging, which needs a Firebase project with an iOS app configured and
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.2.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.3.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -104,7 +104,7 @@ try await PushFire.configure(
 
 ```swift
 public final class PushFire: Sendable {
-    public static let sdkVersion: String  // "0.2.0"
+    public static let sdkVersion: String  // "0.3.0"
     public static func configure(_ configuration: PushFireConfiguration, authProvider: (any AuthProvider)? = nil, pushTokenProvider: (any PushTokenProvider)? = nil) async throws
     public static var shared: PushFire { get throws }  // throws .notInitialized until configured
     public static var isConfigured: Bool { get }
@@ -226,6 +226,7 @@ public struct Device: Codable, Sendable, Hashable {
     public let model: String
     public let appVersion: String
     public let pushNotificationEnabled: Bool
+    public let timezone: String?  // IANA zone, e.g. "Europe/Madrid"; the SDK fills it
     public func with(id: String? = nil, fcmToken: String? = nil, pushNotificationEnabled: Bool? = nil) -> Device
 }
 
@@ -363,6 +364,14 @@ it re-registers and retries the request once. If the server moved the device to 
 subscriber (for example after an erase), the SDK clears the cached subscriber and emits
 `.subscriberLoggedOut`; call `login` again if the user is still signed in.
 `PushFireError.isDeviceNotFound` / `isSubscriberDeviceNotFound` classify these 404s.
+
+## Optimal delivery (automatic, no code needed)
+
+Every `register-device` and `update-device` body includes `timezone`
+(`TimeZone.current.identifier`). On launch and when the app becomes active, the SDK sends the
+full device to `update-device` at most once every 30 minutes (any device call in that window
+counts), so PushFire can learn the subscriber's best hour. No ping without a registered
+device. A failed ping is logged at debug level and never throws. Do not send these yourself.
 
 ## Error handling
 
