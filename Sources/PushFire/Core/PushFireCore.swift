@@ -105,6 +105,14 @@ actor PushFireCore {
         observeTokenRefresh()
         observeForeground()
         observeAuth()
+        // A cold launch is an app open too, and the first didBecomeActive can fire
+        // before the foreground observer is listening. Off the critical path, so a slow
+        // ping never holds up configure; shutdown() cancels it with the observers.
+        observers.append(
+            Task { [deviceService] in
+                await deviceService.sendSessionPingIfDue()
+            }
+        )
     }
 
     /// Cancels the observers and closes the event stream.
@@ -184,10 +192,19 @@ actor PushFireCore {
             Task { [weak self] in
                 for await _ in stream {
                     guard let self else { return }
-                    _ = await self.syncNotificationPermission()
+                    await self.handleForeground()
                 }
             }
         )
+    }
+
+    /// Syncs the permission (and the daily re-register), then sends a session ping if no
+    /// device call went out in the last 30 minutes. The ping lives here, not in the
+    /// public `syncNotificationPermission()`, so an app calling that method gets no
+    /// extra request.
+    private func handleForeground() async {
+        _ = await syncNotificationPermission()
+        await deviceService.sendSessionPingIfDue()
     }
 
     private func observeAuth() {

@@ -11,6 +11,10 @@ public struct Device: Codable, Sendable, Hashable {
     public let model: String
     public let appVersion: String
     public let pushNotificationEnabled: Bool
+    /// The device's IANA time zone, such as `Europe/Madrid`. The SDK fills it on every
+    /// register-device and update-device call. PushFire uses it to send pushes at the
+    /// subscriber's local best hour (Optimal delivery). Nil omits the field.
+    public let timezone: String?
 
     public init(
         id: String? = nil,
@@ -21,7 +25,8 @@ public struct Device: Codable, Sendable, Hashable {
         manufacturer: String,
         model: String,
         appVersion: String,
-        pushNotificationEnabled: Bool
+        pushNotificationEnabled: Bool,
+        timezone: String? = nil
     ) {
         self.id = id
         self.fcmToken = fcmToken
@@ -32,6 +37,7 @@ public struct Device: Codable, Sendable, Hashable {
         self.model = model
         self.appVersion = appVersion
         self.pushNotificationEnabled = pushNotificationEnabled
+        self.timezone = timezone
     }
 
     /// Returns a copy with the given fields replaced.
@@ -49,7 +55,8 @@ public struct Device: Codable, Sendable, Hashable {
             manufacturer: manufacturer,
             model: model,
             appVersion: appVersion,
-            pushNotificationEnabled: pushNotificationEnabled ?? self.pushNotificationEnabled
+            pushNotificationEnabled: pushNotificationEnabled ?? self.pushNotificationEnabled,
+            timezone: timezone
         )
     }
 }

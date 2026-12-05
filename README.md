@@ -13,7 +13,7 @@ In Xcode, File → Add Package Dependencies, and enter:
 https://github.com/FlywheelStudio/pushfire-swift-sdk
 ```
 
-Choose "Up to Next Major Version" from `0.2.0`, and add the `PushFire` library. Add
+Choose "Up to Next Major Version" from `0.3.0`, and add the `PushFire` library. Add
 `PushFireFirebaseAuth` or `PushFireSupabaseAuth` as well only if you want subscribers
 logged in automatically from your auth state.
 
@@ -21,7 +21,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.2.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.3.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -432,6 +432,22 @@ The SDK keeps the device registered without app code:
 
 `PushFireError.isDeviceNotFound` and `isSubscriberDeviceNotFound` classify these responses.
 
+## Optimal delivery
+
+Optimal delivery sends each push at the hour a subscriber is most likely to open it. The SDK
+gives PushFire what it needs automatically. You write no code.
+
+- **Time zone.** Every `register-device` and `update-device` call sends the device's IANA
+  time zone (`TimeZone.current.identifier`, for example `Europe/Madrid`) as `timezone`.
+- **App-open activity.** When the app launches or becomes active, the SDK sends the current
+  device to `update-device`, at most once every 30 minutes. Any other device call in that
+  window counts, so the SDK never sends a second one. PushFire records each call as an
+  activity sample and learns the subscriber's best hour from them.
+
+The ping needs a registered device. A failed ping does not throw and does not block the app;
+the SDK logs it at debug level and tries again after 30 minutes. Optimal delivery needs a
+PushFire backend with Optimal delivery; an older backend ignores the `timezone` field.
+
 ## Error handling
 
 Every throwing SDK call throws `PushFireError`:
@@ -494,6 +510,8 @@ by `PushFireConfiguration.userDefaultsSuiteName` — under these keys:
 - `pushfire_notification_preference` — the PushFire notification preference.
 - `pushfire_last_registered_at` — when `register-device` last succeeded (milliseconds since
   the epoch, as a string). The Flutter SDK uses the same key.
+- `pushfire_last_device_activity_at` — when `update-device` last succeeded or the SDK last
+  sent a session ping (milliseconds since the epoch, as a string). It throttles the ping.
 
 `UserDefaults` storage is an unencrypted plist inside the app container. It is readable on
 a jailbroken device and is included in unencrypted device backups. Setting

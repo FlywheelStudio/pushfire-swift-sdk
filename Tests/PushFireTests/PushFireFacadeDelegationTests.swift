@@ -723,6 +723,7 @@ extension PushFireFacadeTests {
             #expect(data["model"] as? String == "iPhone")
             #expect(data["appVersion"] as? String == "1.0.0")
             #expect(data["pushNotificationEnabled"] as? Bool == true)
+            #expect(data["timezone"] as? String == "Europe/Madrid")
 
             #expect(await sdk.deviceId() == "dev_1")
             #expect(
@@ -736,7 +737,8 @@ extension PushFireFacadeTests {
                         manufacturer: "Apple",
                         model: "iPhone",
                         appVersion: "1.0.0",
-                        pushNotificationEnabled: true
+                        pushNotificationEnabled: true,
+                        timezone: "Europe/Madrid"
                     ))
 
             await PushFire.shutdown()
