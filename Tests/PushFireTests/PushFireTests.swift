@@ -30,6 +30,7 @@ struct PushFireFacadeTests {
                 config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
                 transport: transport,
                 store: FakeStore(),
+                secureStore: FakeSecureStore(),
                 deviceInfo: FakeDeviceInfoProvider(),
                 permissions: FakePermissionProvider(status: .authorized),
                 tokens: FakeTokenProvider(),
@@ -51,7 +52,7 @@ struct PushFireFacadeTests {
     @Test func sdkVersionIsSet() async {
         await PushFire.shutdown()
 
-        #expect(PushFire.sdkVersion == "0.3.0")
+        #expect(PushFire.sdkVersion == "0.4.0")
     }
 
     @Test func configuringTwiceKeepsTheFirstInstance() async throws {
@@ -62,6 +63,7 @@ struct PushFireFacadeTests {
                 config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
                 transport: FakeTransport(response: .ok(#"{"id":"dev_1"}"#)),
                 store: FakeStore(),
+                secureStore: FakeSecureStore(),
                 deviceInfo: FakeDeviceInfoProvider(),
                 permissions: FakePermissionProvider(status: .authorized),
                 tokens: FakeTokenProvider(),
@@ -78,6 +80,7 @@ struct PushFireFacadeTests {
                 config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
                 transport: FakeTransport(response: .ok(#"{"id":"dev_2"}"#)),
                 store: FakeStore(),
+                secureStore: FakeSecureStore(),
                 deviceInfo: FakeDeviceInfoProvider(),
                 permissions: FakePermissionProvider(status: .authorized),
                 tokens: FakeTokenProvider(),

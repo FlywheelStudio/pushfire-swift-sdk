@@ -81,6 +81,23 @@ public enum PushFireError: Error, Sendable {
     /// A non-2xx response from the PushFire API, or a 2xx whose body could not be
     /// decoded.
     case api(message: String, code: String?, statusCode: Int?, responseBody: String?)
+
+    /// The project requires identity verification and the call carried no identity hash
+    /// (HTTP 401 `identity_verification_required`), or the project has no identity secret
+    /// yet.
+    ///
+    /// Terminal: the SDK does not retry. Get a hash for this user from your server and
+    /// pass it to `login(externalId:identityHash:)` or `setIdentityHash(_:externalId:)`.
+    /// See https://www.pushfire.app/docs/guides/identity-verification.
+    case identityVerificationRequired(message: String)
+
+    /// The identity hash did not match the external id (HTTP 401
+    /// `identity_verification_failed`). The API refuses a wrong hash even while
+    /// verification is off.
+    ///
+    /// Terminal: the SDK does not retry. Check that your server hashes the same external
+    /// id with the current identity secret, then pass the new hash to the SDK.
+    case identityVerificationFailed(message: String)
 }
 
 extension PushFireError {
@@ -112,6 +129,18 @@ extension PushFireError {
     }
 }
 
+extension PushFireError {
+    /// True for `identityVerificationRequired` and `identityVerificationFailed`.
+    public var isIdentityVerificationError: Bool {
+        switch self {
+        case .identityVerificationRequired, .identityVerificationFailed:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
 extension PushFireError: CustomStringConvertible {
     public var description: String {
         switch self {
@@ -132,6 +161,10 @@ extension PushFireError: CustomStringConvertible {
             if let code { text += "(\(code))" }
             if let statusCode { text += " [HTTP \(statusCode)]" }
             return text + ": \(message)"
+        case .identityVerificationRequired(let message):
+            return "PushFire identity verification required: \(message)"
+        case .identityVerificationFailed(let message):
+            return "PushFire identity verification failed: \(message)"
         }
     }
 

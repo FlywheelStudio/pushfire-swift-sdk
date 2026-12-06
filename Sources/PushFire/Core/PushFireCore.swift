@@ -28,6 +28,7 @@ actor PushFireCore {
         config: PushFireConfiguration,
         transport: any HTTPTransport,
         store: any KeyValueStore,
+        secureStore: any SecureStore,
         deviceInfo: any DeviceInfoProvider,
         permissions: any NotificationPermissionProvider,
         tokens: any PushTokenProvider,
@@ -65,6 +66,7 @@ actor PushFireCore {
             apiClient: apiClient,
             deviceService: deviceService,
             store: store,
+            secureStore: secureStore,
             logger: logger
         )
         self.tagService = TagService(
@@ -88,6 +90,7 @@ actor PushFireCore {
             config: config,
             transport: URLSessionTransport(timeout: config.timeout),
             store: UserDefaultsStore(suiteName: config.userDefaultsSuiteName),
+            secureStore: KeychainStore(suiteName: config.userDefaultsSuiteName),
             deviceInfo: SystemDeviceInfoProvider(),
             permissions: UserNotificationsPermissionProvider(),
             tokens: pushTokenProvider ?? FirebasePushTokenProvider(),
@@ -228,6 +231,8 @@ actor PushFireCore {
                 logger.info("Already logged in as \(user.id) - skipping auto-login")
                 return
             }
+            // No identity hash here: login sends the hash stored for user.id, if the
+            // app set one with setIdentityHash(_:externalId:).
             do {
                 _ = try await login(
                     externalId: user.id,
@@ -273,6 +278,7 @@ actor PushFireCore {
     @discardableResult
     func login(
         externalId: String,
+        identityHash: String? = nil,
         name: String?,
         email: String?,
         phone: String?,
@@ -280,6 +286,7 @@ actor PushFireCore {
     ) async throws -> Subscriber {
         let subscriber = try await subscriberService.login(
             externalId: externalId,
+            identityHash: identityHash,
             name: name,
             email: email,
             phone: phone,
@@ -302,6 +309,10 @@ actor PushFireCore {
             phone: phone,
             metadata: metadata
         )
+    }
+
+    func setIdentityHash(_ hash: String?, externalId: String?) async throws {
+        try await subscriberService.setIdentityHash(hash, externalId: externalId)
     }
 
     func logout() async throws {

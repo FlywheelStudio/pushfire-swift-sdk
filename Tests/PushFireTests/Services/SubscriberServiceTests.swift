@@ -5,7 +5,8 @@ import Testing
 
 private func makeServices(
     transport: FakeTransport,
-    store: FakeStore = FakeStore([StorageKey.deviceId: "dev_1", StorageKey.fcmToken: "tok"])
+    store: FakeStore = FakeStore([StorageKey.deviceId: "dev_1", StorageKey.fcmToken: "tok"]),
+    secureStore: FakeSecureStore = FakeSecureStore()
 ) -> (SubscriberService, FakeStore) {
     let config = PushFireConfiguration(apiKey: "k", requestNotificationPermission: false)
     let logger = PushFireLogger(enabled: false)
@@ -25,6 +26,7 @@ private func makeServices(
         apiClient: apiClient,
         deviceService: deviceService,
         store: store,
+        secureStore: secureStore,
         logger: logger
     )
     return (service, store)

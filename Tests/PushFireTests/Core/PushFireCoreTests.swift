@@ -6,6 +6,7 @@ import Testing
 private func makeCore(
     transport: FakeTransport,
     store: FakeStore = FakeStore(),
+    secureStore: FakeSecureStore = FakeSecureStore(),
     permissions: FakePermissionProvider = FakePermissionProvider(status: .authorized),
     tokens: FakeTokenProvider = FakeTokenProvider(),
     lifecycle: FakeLifecycleObserver = FakeLifecycleObserver(),
@@ -15,6 +16,7 @@ private func makeCore(
         config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
         transport: transport,
         store: store,
+        secureStore: secureStore,
         deviceInfo: FakeDeviceInfoProvider(),
         permissions: permissions,
         tokens: tokens,
@@ -446,4 +448,26 @@ private func deviceRegisteredCount(_ events: [PushFireEvent]) -> Int {
 
     await core.shutdown()
     #expect(transport.didClose == true)
+}
+
+@Test func authSignInSendsAHashSetBeforehandForThatUser() async throws {
+    let transport = FakeTransport(
+        responses: [.ok(#"{"id":"dev_1"}"#), .ok(#"{"id":"sub_1"}"#)]
+    )
+    let auth = FakeAuthProvider()
+    let hash = String(repeating: "c", count: 64)
+    let core = makeCore(transport: transport, auth: auth)
+
+    await core.start()
+    try await core.setIdentityHash(hash, externalId: "u_1")
+    auth.emit(.signedIn(AuthUser(id: "u_1")))
+    for _ in 0..<20 where await core.currentSubscriber() == nil {
+        try? await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    let recorded = await transport.recorded
+    #expect(recorded.count == 2)
+    #expect(recorded[1].value(forHTTPHeaderField: "X-PushFire-Identity-Hash") == hash)
+
+    await core.shutdown()
 }

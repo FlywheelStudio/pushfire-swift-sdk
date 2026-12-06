@@ -41,6 +41,7 @@ private struct Harness {
     let clock: TestClock
     let devices: DeviceService
     let subscribers: SubscriberService
+    let secureStore: FakeSecureStore
 
     var paths: [String] {
         get async { await transport.recorded.map { $0.url?.lastPathComponent ?? "" } }
@@ -50,6 +51,7 @@ private struct Harness {
 private func makeHarness(
     responses: [FakeTransport.Response],
     store: FakeStore,
+    secureStore: FakeSecureStore = FakeSecureStore(),
     token: String = "fcm-token",
     start: Date = t0
 ) async -> Harness {
@@ -75,6 +77,7 @@ private func makeHarness(
         apiClient: apiClient,
         deviceService: devices,
         store: store,
+        secureStore: secureStore,
         logger: logger
     )
     await devices.setRegisteredSubscriberObserver { id in
@@ -85,7 +88,8 @@ private func makeHarness(
         store: store,
         clock: clock,
         devices: devices,
-        subscribers: subscribers
+        subscribers: subscribers,
+        secureStore: secureStore
     )
 }
 
