@@ -1,7 +1,10 @@
 # Identity verification
 
-Version 0.4.0. Supports backend decision 047 (backend repo `docs/decisions/047-identity-verification.md`,
-live in production since 2026-12-03).
+Version 0.4.0, released 2026-12-06 (tag `0.4.0`). Supports backend decision 047 (backend repo
+`docs/decisions/047-identity-verification.md`, live in production since 2026-12-03, off for every
+project until the project turns it on). Existing projects keep unverified access until 2027-12-03.
+SDK decisions: [002](../decisions/002-identity-hash-in-secure-storage.md) (secure storage),
+[003](../decisions/003-tag-calls-accept-tag-key.md) (tag keys, not built yet).
 
 ## What it does
 
@@ -53,6 +56,9 @@ The SDK never computes the hash. The identity secret must not ship in an app.
   `login(externalId:identityHash:)` itself.
 - **The simulator Keychain needs a host app.** The round-trip test is skipped in the hostless
   test bundle (`-34018`).
+- **Open state races (issue #16).** A late `register-device` reply, a failed logout and an
+  unretried first registration can leave the device or subscriber state out of date. Not fixed
+  in 0.4.0.
 - **Source break.** Two new `PushFireError` cases break an exhaustive `switch` without
   `default` in app code.
 
