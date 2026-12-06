@@ -129,6 +129,62 @@ private func nextEvent(
     await core.shutdown()
 }
 
+@Test func startSendsASessionPingAndForegroundRespectsTheThrottle() async throws {
+    // Registered an hour ago: the daily re-register is not due, the 30-minute ping is.
+    let hourAgo = String(Int64(((Date().timeIntervalSince1970 - 3600) * 1000).rounded(.down)))
+    let store = FakeStore([
+        StorageKey.deviceId: "dev_1",
+        StorageKey.fcmToken: "fcm-token",
+        StorageKey.lastPermissionStatus: true,
+        StorageKey.notificationPreference: true,
+        StorageKey.lastRegisteredAt: hourAgo,
+    ])
+    let transport = FakeTransport(responses: [.ok("{}")])
+    let lifecycle = FakeLifecycleObserver()
+    let core = makeCore(transport: transport, store: store, lifecycle: lifecycle)
+
+    await core.start()
+
+    #expect(await waitUntil { await transport.recorded.count == 1 })
+    var recorded = await transport.recorded
+    #expect(recorded.first?.url?.lastPathComponent == "update-device")
+
+    // A foreground right after the launch ping sends nothing more.
+    lifecycle.emitDidBecomeActive()
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    recorded = await transport.recorded
+    #expect(recorded.count == 1)
+
+    await core.shutdown()
+}
+
+@Test func foregroundSendsASessionPingWhenDue() async throws {
+    let store = FakeStore([
+        StorageKey.deviceId: "dev_1",
+        StorageKey.fcmToken: "fcm-token",
+        StorageKey.lastPermissionStatus: true,
+        StorageKey.notificationPreference: true,
+        StorageKey.lastRegisteredAt: recentRegistration,
+    ])
+    let transport = FakeTransport(responses: [.ok("{}")])
+    let lifecycle = FakeLifecycleObserver()
+    let core = makeCore(transport: transport, store: store, lifecycle: lifecycle)
+
+    await core.start()
+    #expect(await transport.recorded.isEmpty)
+
+    // The last device call was 31 minutes ago.
+    let past = String(Int64(((Date().timeIntervalSince1970 - 31 * 60) * 1000).rounded(.down)))
+    store.setString(past, forKey: StorageKey.lastRegisteredAt)
+    lifecycle.emitDidBecomeActive()
+
+    #expect(await waitUntil { await transport.recorded.count == 1 })
+    let recorded = await transport.recorded
+    #expect(recorded.first?.url?.lastPathComponent == "update-device")
+
+    await core.shutdown()
+}
+
 @Test func authSignInLogsSubscriberIn() async throws {
     let transport = FakeTransport(
         responses: [.ok(#"{"id":"dev_1"}"#), .ok(#"{"id":"sub_1"}"#)]

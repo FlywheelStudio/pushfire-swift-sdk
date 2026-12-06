@@ -64,6 +64,10 @@ actor DeviceService {
     /// How far in the future a stored registration time may be before it counts as a
     /// clock change.
     static let futureTolerance: TimeInterval = 60
+    /// The shortest time between two session pings. Every successful register-device
+    /// and update-device call counts as one, because the server records an activity
+    /// sample for each (at most one per UTC hour).
+    static let sessionPingInterval: TimeInterval = 30 * 60
 
     private let now: @Sendable () -> Date
     private let recoveryDelay: PollInterval
@@ -150,7 +154,8 @@ actor DeviceService {
             manufacturer: info.manufacturer,
             model: info.model,
             appVersion: info.appVersion,
-            pushNotificationEnabled: effectiveEnabled
+            pushNotificationEnabled: effectiveEnabled,
+            timezone: info.timezone
         )
 
         let existingId = store.string(forKey: StorageKey.deviceId)
@@ -218,6 +223,7 @@ actor DeviceService {
         store.remove(forKey: StorageKey.lastPermissionStatus)
         store.remove(forKey: StorageKey.notificationPreference)
         store.remove(forKey: StorageKey.lastRegisteredAt)
+        store.remove(forKey: StorageKey.lastDeviceActivityAt)
         logger.info("Device data cleared")
     }
 
@@ -304,7 +310,8 @@ actor DeviceService {
             manufacturer: info.manufacturer,
             model: info.model,
             appVersion: info.appVersion,
-            pushNotificationEnabled: enabled
+            pushNotificationEnabled: enabled,
+            timezone: info.timezone
         )
 
         do {
@@ -365,14 +372,79 @@ actor DeviceService {
     /// `reRegisterInterval` ago, or the stored time is in the future (the clock moved
     /// back) or unreadable.
     func isRegistrationDue() -> Bool {
-        guard let raw = store.string(forKey: StorageKey.lastRegisteredAt),
-            let millis = Int64(raw)
-        else { return true }
-        let last = Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+        guard let last = storedDate(forKey: StorageKey.lastRegisteredAt) else { return true }
         let current = now()
         // A time more than a minute ahead means the clock moved back: re-register.
         if last.timeIntervalSince(current) > Self.futureTolerance { return true }
         return current.timeIntervalSince(last) >= Self.reRegisterInterval
+    }
+
+    /// Whether a session ping is due: no register-device or update-device call in the
+    /// last `sessionPingInterval`. A stored time more than a minute in the future (the
+    /// clock moved back) does not count.
+    func isSessionPingDue() -> Bool {
+        let current = now()
+        let recent = [StorageKey.lastRegisteredAt, StorageKey.lastDeviceActivityAt]
+            .compactMap { storedDate(forKey: $0) }
+            .filter { $0.timeIntervalSince(current) <= Self.futureTolerance }
+        guard let last = recent.max() else { return true }
+        return current.timeIntervalSince(last) >= Self.sessionPingInterval
+    }
+
+    // MARK: - Session ping
+
+    /// Sends the full device body to update-device so the server records an activity
+    /// sample (Optimal delivery learns each subscriber's best hour from these). At most
+    /// once per `sessionPingInterval`, counting every register-device and update-device
+    /// call. Skips when no device is registered or a registration is in flight.
+    ///
+    /// Never throws: it runs when the app becomes active, where there is no caller to
+    /// handle a failure. A failure is logged at debug level and retried on a later
+    /// foreground. It does not recover a deleted device; the daily re-register does.
+    func sendSessionPingIfDue() async {
+        guard registrationTask == nil else { return }
+        guard let deviceId = store.string(forKey: StorageKey.deviceId),
+            let fcmToken = store.string(forKey: StorageKey.fcmToken)
+        else { return }
+        guard isSessionPingDue() else { return }
+
+        // Stamp before the call: a failing ping must not retry on every foreground.
+        stamp(StorageKey.lastDeviceActivityAt)
+
+        let info = await deviceInfo.deviceInfo()
+        let osPermission = await permissions.authorizationStatus().isEnabled
+        let preference = store.bool(forKey: StorageKey.notificationPreference) ?? true
+        let device = Device(
+            id: deviceId,
+            fcmToken: fcmToken,
+            os: info.os,
+            osVersion: info.osVersion,
+            language: info.language,
+            manufacturer: info.manufacturer,
+            model: info.model,
+            appVersion: info.appVersion,
+            pushNotificationEnabled: osPermission && preference,
+            timezone: info.timezone
+        )
+
+        do {
+            try await update(device)
+            logger.debug("Session ping sent for device \(deviceId)")
+        } catch {
+            logger.debug("Session ping failed", error)
+        }
+    }
+
+    /// A time stored as milliseconds since the epoch, or nil if absent or unreadable.
+    private func storedDate(forKey key: String) -> Date? {
+        guard let raw = store.string(forKey: key), let millis = Int64(raw) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(millis) / 1000)
+    }
+
+    /// Stores the current time as milliseconds since the epoch.
+    private func stamp(_ key: String) {
+        let millis = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
+        store.setString(String(millis), forKey: key)
     }
 
     /// Registers the device with register-device and records the time.
@@ -389,8 +461,7 @@ actor DeviceService {
                 "Device registration succeeded but no device id was returned"
             )
         }
-        let millis = Int64((now().timeIntervalSince1970 * 1000).rounded(.down))
-        store.setString(String(millis), forKey: StorageKey.lastRegisteredAt)
+        stamp(StorageKey.lastRegisteredAt)
         await registeredSubscriberObserver?(response.subscriberId ?? response.data?.subscriberId)
         return device.with(id: id)
     }
@@ -482,6 +553,7 @@ actor DeviceService {
     @discardableResult
     private func update(_ device: Device) async throws -> Device {
         try await apiClient.send(.updateDevice, body: device)
+        stamp(StorageKey.lastDeviceActivityAt)
         return device
     }
 
@@ -550,7 +622,8 @@ extension Device {
             manufacturer: manufacturer,
             model: model,
             appVersion: appVersion,
-            pushNotificationEnabled: pushNotificationEnabled
+            pushNotificationEnabled: pushNotificationEnabled,
+            timezone: timezone
         )
     }
 }

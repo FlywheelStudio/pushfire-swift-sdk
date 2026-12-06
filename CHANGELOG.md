@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
 ### Added
 
@@ -31,6 +31,23 @@
 - `runWorkflow(_:for:at:)` and `createWorkflowExecution(_:)`. Starting a workflow needs the
   secret key; call `create-workflow-execution` from your server. The next major version
   removes them.
+
+The PushFire API checks the hash when the project turns on Settings → Identity verification.
+
+## 0.3.0
+
+### Added
+
+- Automatic time zone on device calls: every `register-device` and `update-device` body
+  includes `timezone`, the device's IANA time zone (`TimeZone.current.identifier`).
+  `Device.timezone` exposes it.
+- Session ping on launch and foreground, at most every 30 minutes: the SDK sends the full
+  device to `update-device`. Any other device call in the window counts, so it never calls
+  twice. Optimal delivery uses these calls to learn each subscriber's best hour. A failed
+  ping is logged at debug level and never throws. The throttle time is stored under
+  `pushfire_last_device_activity_at`.
+
+Needs PushFire backend with Optimal delivery. An older backend ignores the new field.
 
 ## 0.2.0
 

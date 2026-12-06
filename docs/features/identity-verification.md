@@ -1,7 +1,7 @@
 # Identity verification
 
-Unreleased. Supports backend decision 047 (backend repo `docs/decisions/047-identity-verification.md`,
-branch `feature/identity-verification`, not deployed yet).
+Version 0.4.0. Supports backend decision 047 (backend repo `docs/decisions/047-identity-verification.md`,
+live in production since 2026-12-03).
 
 ## What it does
 

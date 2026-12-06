@@ -15,6 +15,16 @@ struct PushFireLogger: Sendable {
         logger.info("\(message, privacy: .public)")
     }
 
+    func debug(_ message: String, _ error: (any Error)? = nil) {
+        guard enabled else { return }
+        if let error {
+            logger.debug(
+                "\(message, privacy: .public): \(String(describing: error), privacy: .public)")
+        } else {
+            logger.debug("\(message, privacy: .public)")
+        }
+    }
+
     func warning(_ message: String, _ error: (any Error)? = nil) {
         guard enabled else { return }
         if let error {

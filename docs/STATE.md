@@ -8,8 +8,9 @@ None.
 
 | Feature | Date | Doc |
 | --- | --- | --- |
-| Identity verification (unreleased), PR open, backend not deployed | 2026-12-03 | [features/identity-verification.md](features/identity-verification.md) |
-| Device recovery (0.2.0) | 2026-12-01 | [features/device-recovery.md](features/device-recovery.md) |
+| Identity verification (0.4.0), PR #10 open; backend live since 2026-12-03 | 2026-12-06 | [features/identity-verification.md](features/identity-verification.md) |
+| Optimal delivery support (0.3.0), released | 2026-12-05 | [features/optimal-delivery.md](features/optimal-delivery.md) |
+| Device recovery (0.2.0), released | 2026-12-02 | [features/device-recovery.md](features/device-recovery.md) |
 
 ## Backlog
 
