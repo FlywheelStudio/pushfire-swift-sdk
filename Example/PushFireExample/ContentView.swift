@@ -13,6 +13,9 @@ struct ContentView: View {
 
     // Subscriber
     @State private var externalId = "user_123"
+    /// The identity hash for `externalId`. In a real app it comes from your server; paste
+    /// one here to test a project with identity verification on. Empty sends none.
+    @State private var identityHash = ""
     @State private var subscriber: Subscriber?
     @State private var subscriberId: String?
     @State private var isLoggedIn = false
@@ -122,6 +125,10 @@ struct ContentView: View {
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
 
+            TextField("Identity hash (from your server)", text: $identityHash)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+
             LabeledContent("Logged in", value: isLoggedIn ? "yes" : "no")
             LabeledContent("Subscriber id", value: subscriberId ?? "none")
             LabeledContent("Name", value: subscriber?.name ?? "none")
@@ -130,6 +137,7 @@ struct ContentView: View {
                 run("login") {
                     let result = try await PushFire.shared.login(
                         externalId: externalId,
+                        identityHash: identityHash.isEmpty ? nil : identityHash,
                         name: "Example User",
                         email: "user@example.com",
                         phone: "+15551234567",
@@ -146,6 +154,15 @@ struct ContentView: View {
                         metadata: ["tier": .string("platinum")]
                     )
                     return result.name ?? "no name"
+                }
+            }
+            Button("Set identity hash") {
+                run("setIdentityHash") {
+                    // For a secret rotation: no new login needed.
+                    try await PushFire.shared.setIdentityHash(
+                        identityHash.isEmpty ? nil : identityHash
+                    )
+                    return nil
                 }
             }
             Button("Log out") {
@@ -199,8 +216,10 @@ struct ContentView: View {
         }
     }
 
+    // Deprecated calls: starting a workflow needs the secret key, which belongs on a
+    // server. Kept here until the next major version removes them.
     private var workflowSection: some View {
-        Section("Workflows") {
+        Section("Workflows (deprecated)") {
             TextField("Workflow id (UUID)", text: $workflowId)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()

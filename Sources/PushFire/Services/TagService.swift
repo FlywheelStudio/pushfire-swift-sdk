@@ -56,6 +56,9 @@ actor TagService {
                 // can be reported. Returning an empty `succeeded` would make a partial
                 // failure indistinguishable from "nothing was attempted".
                 succeeded.append(try await write(.removeSubscriberTag, tagId: tagId, value: nil))
+            } catch let error as PushFireError where error.isIdentityVerificationError {
+                // Every later tag would fail the same way: stop and surface it typed.
+                throw error
             } catch {
                 logger.warning("Failed to remove tag \(tagId)", error)
                 failed.append(
@@ -88,7 +91,8 @@ actor TagService {
 
         try await apiClient.send(
             endpoint,
-            body: TagBody(tagId: tagId, subscriberId: subscriberId, value: value)
+            body: TagBody(tagId: tagId, subscriberId: subscriberId, value: value),
+            identityHash: await subscriberService.identityHashForCurrentSubscriber()
         )
 
         return SubscriberTag(tagId: tagId, subscriberId: subscriberId, value: value ?? "")
@@ -104,6 +108,9 @@ actor TagService {
         for (tagId, value) in tags {
             do {
                 succeeded.append(try await operation(tagId, value))
+            } catch let error as PushFireError where error.isIdentityVerificationError {
+                // Every later tag would fail the same way: stop and surface it typed.
+                throw error
             } catch {
                 logger.warning("Failed to write tag \(tagId)", error)
                 failed.append(

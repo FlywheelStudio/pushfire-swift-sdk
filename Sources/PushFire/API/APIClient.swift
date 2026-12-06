@@ -13,11 +13,15 @@ actor APIClient {
     }
 
     /// Sends a request and decodes the response.
+    ///
+    /// `identityHash`, when set, goes out as the `X-PushFire-Identity-Hash` header.
     func send<Body: Encodable, Response: Decodable>(
         _ endpoint: Endpoint,
-        body: Body
+        body: Body,
+        identityHash: String? = nil
     ) async throws -> Response {
-        let (data, statusCode) = try await perform(endpoint, body: body)
+        let (data, statusCode) = try await perform(
+            endpoint, body: body, identityHash: identityHash)
         do {
             return try JSONDecoder().decode(Response.self, from: data)
         } catch {
@@ -34,13 +38,21 @@ actor APIClient {
     }
 
     /// Sends a request and discards the response body.
-    func send<Body: Encodable>(_ endpoint: Endpoint, body: Body) async throws {
-        _ = try await perform(endpoint, body: body)
+    func send<Body: Encodable>(
+        _ endpoint: Endpoint,
+        body: Body,
+        identityHash: String? = nil
+    ) async throws {
+        _ = try await perform(endpoint, body: body, identityHash: identityHash)
     }
+
+    /// The header that carries the identity hash. See decision 047 in the backend repo.
+    static let identityHashHeader = "X-PushFire-Identity-Hash"
 
     private func perform<Body: Encodable>(
         _ endpoint: Endpoint,
-        body: Body
+        body: Body,
+        identityHash: String?
     ) async throws -> (data: Data, statusCode: Int) {
         let url = config.baseURL.appendingPathComponent(endpoint.path)
 
@@ -52,6 +64,10 @@ actor APIClient {
         request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(config.apiKey)", forHTTPHeaderField: "Authorization")
+        // Not logged: `apiRequest` logs the URL and body only.
+        if let identityHash, !identityHash.isEmpty {
+            request.setValue(identityHash, forHTTPHeaderField: Self.identityHashHeader)
+        }
         do {
             request.httpBody = try JSONEncoder().encode(Envelope(data: body))
         } catch {
@@ -142,6 +158,17 @@ actor APIClient {
 
         if message.isEmpty {
             message = "API request failed with status \(statusCode)"
+        }
+
+        if statusCode == 401 {
+            switch code {
+            case "identity_verification_required":
+                return .identityVerificationRequired(message: message)
+            case "identity_verification_failed":
+                return .identityVerificationFailed(message: message)
+            default:
+                break
+            }
         }
 
         return .api(message: message, code: code, statusCode: statusCode, responseBody: raw)

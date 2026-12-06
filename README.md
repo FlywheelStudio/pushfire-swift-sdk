@@ -1,8 +1,8 @@
 # PushFire Swift SDK
 
 A native Swift SDK for integrating with the PushFire push notification platform. It handles
-device registration with Firebase Cloud Messaging, subscriber login, tag management,
-notification permission state, and workflow execution. Requires iOS 16.0+ and Swift Package
+device registration with Firebase Cloud Messaging, subscriber login with identity
+verification, tag management, and notification permission state. Requires iOS 16.0+ and Swift Package
 Manager.
 
 ## Installation
@@ -13,7 +13,7 @@ In Xcode, File → Add Package Dependencies, and enter:
 https://github.com/FlywheelStudio/pushfire-swift-sdk
 ```
 
-Choose "Up to Next Major Version" from `0.3.0`, and add the `PushFire` library. Add
+Choose "Up to Next Major Version" from `0.4.0`, and add the `PushFire` library. Add
 `PushFireFirebaseAuth` or `PushFireSupabaseAuth` as well only if you want subscribers
 logged in automatically from your auth state.
 
@@ -21,7 +21,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.3.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.4.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -99,11 +99,18 @@ Then configure PushFire once at launch:
 ```swift
 try await PushFire.configure(
     PushFireConfiguration(
-        apiKey: "your-api-key",
+        apiKey: "pf_pk_your_public_key",
         enableLogging: true
     )
 )
 ```
+
+`apiKey` must be the project's **public** key, which starts with `pf_pk_`. Copy it from the
+PushFire console.
+
+> **Warning:** Never put a secret key (`pf_sk_…`) in an app. Anyone can extract it from the
+> binary and use it to send pushes to every subscriber and to read or delete subscriber data.
+> Use the secret key only on your server.
 
 `enableLogging` is meant for development. It writes subscriber external ids, subscriber ids,
 and device ids to the unified system log at `os.Logger`'s `.public` privacy level (request and
@@ -148,7 +155,7 @@ retry.
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
-| `apiKey` | `String` | required | Project API key. Sent as `Authorization: Bearer <apiKey>`. |
+| `apiKey` | `String` | required | The project's public key (`pf_pk_…`). Sent as `Authorization: Bearer <apiKey>`. Never a secret key (`pf_sk_…`). |
 | `baseURL` | `URL` | `https://api.pushfire.app/functions/v1/` | Base URL for the PushFire API. A trailing slash is optional; paths are joined with `appendingPathComponent`. |
 | `enableLogging` | `Bool` | `false` | Emit SDK logs through `os.Logger`. See the logging note above. |
 | `timeout` | `TimeInterval` | `30` | Request timeout in seconds. |
@@ -173,8 +180,10 @@ at all, call `UIApplication.shared.registerForRemoteNotifications()` yourself an
 
 ```swift
 // Logs a subscriber in, creating them if they do not exist. @discardableResult.
+// identityHash comes from your server. See "Identity verification" below.
 try await PushFire.shared.login(
     externalId: "user_123",
+    identityHash: hashFromYourServer,
     name: "Jane",
     email: "jane@example.com",
     phone: "+15555550123",
@@ -184,7 +193,10 @@ try await PushFire.shared.login(
 // Updates the logged-in subscriber. externalId cannot be changed. @discardableResult.
 try await PushFire.shared.updateSubscriber(name: "Jane Doe")
 
-// Logs the current subscriber out.
+// Stores a new identity hash without a new login, for example after a secret rotation.
+try await PushFire.shared.setIdentityHash(newHashFromYourServer)
+
+// Logs the current subscriber out. This also removes the stored identity hash.
 try await PushFire.shared.logout()
 
 // The logged-in subscriber, read from local storage.
@@ -196,6 +208,73 @@ let isLoggedIn = try await PushFire.shared.isSubscriberLoggedIn
 // The PushFire subscriber id, if logged in.
 let subscriberId = try await PushFire.shared.subscriberId()
 ```
+
+### Identity verification
+
+Identity verification proves to PushFire that a call for a subscriber comes from that user.
+Without it, anyone who extracts your public key from the app can call `login` with another
+user's `externalId` and receive that user's pushes, or change that user's tags and opt-outs.
+
+- **New projects** have identity verification on. `login` fails until the app sends a hash.
+- **Existing projects** keep working without a hash until **2027-12-03**. After that date,
+  every project requires it. You can turn it on in the console before then.
+
+How it works:
+
+1. In the PushFire console, generate the project's **identity secret** (`pfid_…`). Keep it
+   on your server. Never put it in the app.
+2. Your server computes the identity hash for the signed-in user: HMAC-SHA256 of the
+   external id with the identity secret, as 64 lowercase hex characters. In Node:
+
+   ```js
+   const crypto = require('crypto');
+
+   const identityHash = crypto
+     .createHmac('sha256', process.env.PUSHFIRE_IDENTITY_SECRET)
+     .update(String(externalId))
+     .digest('hex');
+   ```
+
+   Hash the external id exactly as the app sends it: no trimming, no lowercasing. A numeric
+   id is hashed as its decimal string.
+3. The app gets the hash from your server (for example in your own login response) and
+   passes it to `login`:
+
+   ```swift
+   try await PushFire.shared.login(externalId: user.id, identityHash: user.pushFireHash)
+   ```
+
+The SDK does not compute the hash. It stores the hash in the Keychain with the external id,
+and sends it as the `X-PushFire-Identity-Hash` header on every call for that subscriber:
+`login`, `logout`, `updateSubscriber`, and the tag calls. It sends a stored hash only for
+the external id it was issued for. `logout()` and `reset()` remove it.
+
+After you rotate the identity secret, the old secret works for 7 more days. In that time,
+get a new hash from your server and call `setIdentityHash(_:)`. You do not need a new
+`login`:
+
+```swift
+try await PushFire.shared.setIdentityHash(newHash)
+```
+
+**Firebase Auth users.** The PushFire Firebase extension can issue the hash for Firebase
+Auth users, so you do not need your own server for it. With `FirebaseAuthProvider`, the
+automatic login sends a hash only if one is stored for that user. Call
+`setIdentityHash(hash, externalId: user.uid)` before the provider logs the user in, or call
+`login(externalId:identityHash:)` yourself.
+
+**Errors.** Both of these are terminal: the SDK does not retry them.
+
+- `PushFireError.identityVerificationRequired`: verification is on and the call had no
+  hash.
+- `PushFireError.identityVerificationFailed`: the hash does not match the external id.
+  PushFire refuses a wrong hash even while verification is off, so you can test your
+  integration before you turn it on.
+
+`login` and `setIdentityHash` throw `PushFireError.configuration` for a value that is not 64
+hex characters, without a network call.
+
+Full guide: https://www.pushfire.app/docs/guides/identity-verification
 
 ### Tags
 
@@ -246,10 +325,15 @@ but calling it still reads `try await PushFire.shared.openNotificationSettings()
 `try` belongs to the `shared` accessor, not the method. This is not a bug; every call through
 `shared` needs `try` for the same reason.
 
-### Workflows
+### Workflows (deprecated)
+
+Starting a workflow needs the **secret key** (`pf_sk_…`), which must never ship in an app.
+Start workflows from your server: call `create-workflow-execution` with the secret key.
+`runWorkflow(_:for:at:)` and `createWorkflowExecution(_:)` are deprecated, and the next major
+version removes them.
 
 ```swift
-// Runs a workflow now, or later with `at:`. @discardableResult.
+// Deprecated. Do this on your server instead.
 try await PushFire.shared.runWorkflow(
     "550e8400-e29b-41d4-a716-446655440000",
     for: .subscribers(["6ba7b810-9dad-11d1-80b4-00c04fd430c8"])
@@ -365,7 +449,7 @@ Add the `PushFireFirebaseAuth` product, then:
 import PushFireFirebaseAuth
 
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     authProvider: FirebaseAuthProvider()
 )
 ```
@@ -378,7 +462,7 @@ Add the `PushFireSupabaseAuth` product, then pass your existing `SupabaseClient`
 import PushFireSupabaseAuth
 
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     authProvider: SupabaseAuthProvider(client: supabase)
 )
 ```
@@ -397,7 +481,7 @@ FirebaseMessaging-backed implementation by default; pass your own to replace it:
 
 ```swift
 try await PushFire.configure(
-    PushFireConfiguration(apiKey: "your-api-key"),
+    PushFireConfiguration(apiKey: "pf_pk_your_public_key"),
     pushTokenProvider: MyPushTokenProvider()
 )
 ```
@@ -461,6 +545,8 @@ public enum PushFireError: Error, Sendable {
     case tag(String)
     case network(String, underlying: UnderlyingError?)
     case api(message: String, code: String?, statusCode: Int?, responseBody: String?)
+    case identityVerificationRequired(message: String)
+    case identityVerificationFailed(message: String)
 }
 ```
 
@@ -485,6 +571,13 @@ public enum PushFireError: Error, Sendable {
   code, HTTP status, and raw response body. The SDK reads `errors[].code` and
   `errors[].message`, and falls back to the top-level `message` and `error` fields of older
   backends.
+- `identityVerificationRequired` — HTTP 401 `identity_verification_required`: the project
+  requires an identity hash and the call had none. See "Identity verification".
+- `identityVerificationFailed` — HTTP 401 `identity_verification_failed`: the identity hash
+  does not match the external id.
+
+The SDK does not retry either identity error, and the device recovery does not start for
+them. `error.isIdentityVerificationError` is true for both.
 
 ```swift
 do {
@@ -512,6 +605,11 @@ by `PushFireConfiguration.userDefaultsSuiteName` — under these keys:
   the epoch, as a string). The Flutter SDK uses the same key.
 - `pushfire_last_device_activity_at` — when `update-device` last succeeded or the SDK last
   sent a session ping (milliseconds since the epoch, as a string). It throttles the ping.
+
+The identity hash is not in `UserDefaults`. The SDK stores it, with the external id it
+belongs to, in the Keychain: a generic-password item with service `app.pushfire.sdk` (plus
+`.<userDefaultsSuiteName>` when set) and account `pushfire_identity`, readable after the
+first unlock and never copied to another device. `logout()` and `reset()` remove it.
 
 `UserDefaults` storage is an unencrypted plist inside the app container. It is readable on
 a jailbroken device and is included in unencrypted device backups. Setting

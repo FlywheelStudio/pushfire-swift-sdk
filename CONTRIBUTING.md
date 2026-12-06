@@ -74,6 +74,10 @@ production code purely to satisfy a number, which costs more than it protects:
   `UIApplication` and `NotificationCenter`. Every `Platform/` protocol has a fake, and the
   logic that uses these adapters is fully covered through those fakes. The adapters
   themselves hold no branching worth testing and cannot run without the real OS services.
+- `Platform/Live/KeychainStore.swift` — a test bundle without a host app gets
+  `errSecMissingEntitlement` (-34018) from the simulator Keychain, so the round-trip test is
+  skipped there. The query and the attributes are tested directly; the identity logic runs
+  against `FakeSecureStore`.
 - `API/HTTPTransport.swift` — `URLSessionTransport` needs a live network. `APIClient` is
   tested against the `HTTPTransport` protocol via `FakeTransport`, which is the seam that
   exists for exactly this reason.

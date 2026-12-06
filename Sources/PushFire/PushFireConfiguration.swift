@@ -2,7 +2,10 @@ import Foundation
 
 /// Configuration for the PushFire SDK.
 public struct PushFireConfiguration: Sendable {
-    /// Project API key. Sent as `Authorization: Bearer <apiKey>`.
+    /// The project's public API key (`pf_pk_…`). Sent as `Authorization: Bearer <apiKey>`.
+    ///
+    /// Never put a secret key (`pf_sk_…`) in an app: anyone can extract it from the
+    /// binary, and it can send pushes to every subscriber.
     public let apiKey: String
 
     /// Base URL for the PushFire API.
