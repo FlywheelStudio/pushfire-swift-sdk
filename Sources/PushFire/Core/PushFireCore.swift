@@ -172,6 +172,22 @@ actor PushFireCore {
             // and foreground observers will retry.
             logger.warning("Device auto-registration failed", error)
         }
+        await reconcileAdoptedDevice()
+    }
+
+    /// After a registration that adopted another device row (409 `device_token_exists`,
+    /// decision 005), logs the cached subscriber in again or detaches the device. Runs
+    /// after the registration, never inside it: login and logout wait for it.
+    private func reconcileAdoptedDevice() async {
+        guard let adopted = await deviceService.takeAdoptedDevice() else { return }
+        switch await subscriberService.reconcileAdoptedDevice(adopted) {
+        case .loggedIn(let subscriber):
+            await broadcaster.emit(.subscriberLoggedIn(subscriber))
+        case .loggedOut:
+            await broadcaster.emit(.subscriberLoggedOut)
+        case .unchanged, .detached, .notDetached:
+            break
+        }
     }
 
     private func observeTokenRefresh() {
@@ -203,6 +219,7 @@ actor PushFireCore {
         } catch {
             logger.warning("Could not update the device with the new push token", error)
         }
+        await reconcileAdoptedDevice()
     }
 
     private func observeForeground() {
@@ -406,6 +423,7 @@ actor PushFireCore {
             device = registered
             await broadcaster.emit(.deviceRegistered(registered))
         }
+        await reconcileAdoptedDevice()
         return result.granted
     }
 
@@ -468,6 +486,7 @@ actor PushFireCore {
                 logger.warning("Daily device re-registration failed", error)
             }
         }
+        await reconcileAdoptedDevice()
         return await deviceService.notificationStatus()
     }
 

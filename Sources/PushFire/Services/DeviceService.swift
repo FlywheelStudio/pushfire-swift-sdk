@@ -22,6 +22,17 @@ struct NotificationPermissionRequest: Sendable {
     let device: Device?
 }
 
+/// The device that register-device returned after update-device refused a new push token
+/// with 409 `device_token_exists` (decision 005). `PushFireCore` hands it to
+/// `SubscriberService.reconcileAdoptedDevice(_:)` after the registration ends.
+struct AdoptedDevice: Sendable, Equatable {
+    let deviceId: String
+    /// The subscriber the server has for that device. It can be another app user.
+    let subscriberId: String?
+    /// The session generation read before register-device went out.
+    let generation: Int
+}
+
 /// Registers this device with PushFire and keeps its notification state in sync.
 actor DeviceService {
     private let apiClient: APIClient
@@ -93,6 +104,17 @@ actor DeviceService {
 
     func setSessionGeneration(_ provider: @escaping @Sendable () async -> Int) {
         sessionGeneration = provider
+    }
+
+    /// Push tokens that already had one 409 recovery in this session. A second 409 for the
+    /// same token is not recovered again, so a recovery can never loop.
+    private var tokenConflictAttempts: Set<String> = []
+    private var adoptedDevice: AdoptedDevice?
+
+    /// Returns the device adopted after a 409, once, and forgets it.
+    func takeAdoptedDevice() -> AdoptedDevice? {
+        defer { adoptedDevice = nil }
+        return adoptedDevice
     }
 
     /// Waits for the registration in flight, if any. Never throws: the caller only needs
@@ -206,7 +228,12 @@ actor DeviceService {
                 }
             } else {
                 logger.info("Push token changed - updating device \(existingId)")
-                (registered, _) = try await updateRecoveringInPlace(device.with(id: existingId))
+                do {
+                    (registered, _) = try await updateRecoveringInPlace(
+                        device.with(id: existingId))
+                } catch let error as PushFireError where error.isDeviceTokenExists {
+                    registered = try await adoptDevice(holding: fcmToken, device, original: error)
+                }
             }
         } else {
             logger.info("Registering new device")
@@ -472,6 +499,14 @@ actor DeviceService {
         // Read before the request: a login or logout during the request makes the
         // reply's subscriber stale.
         let generation = await sessionGeneration()
+        let (registered, subscriberId) = try await register(device)
+        await registeredSubscriberObserver?(subscriberId, generation)
+        return registered
+    }
+
+    /// POST register-device and record the time. Returns the device with its id, and the
+    /// subscriber id the server returned. Does not call the observer.
+    private func register(_ device: Device) async throws -> (Device, String?) {
         let response: IdentifierResponse = try await apiClient.send(
             .registerDevice,
             body: device.withoutId
@@ -482,9 +517,39 @@ actor DeviceService {
             )
         }
         stamp(StorageKey.lastRegisteredAt)
-        await registeredSubscriberObserver?(
-            response.subscriberId ?? response.data?.subscriberId, generation)
-        return device.with(id: id)
+        return (device.with(id: id), response.subscriberId ?? response.data?.subscriberId)
+    }
+
+    /// Recovers from 409 `device_token_exists` on update-device (decision 005, option A).
+    ///
+    /// Another device row in the project has the new token, so update-device cannot move
+    /// it to this row. register-device with the new token returns that row's id and its
+    /// subscriber. The SDK adopts the row. It does not call the observer: the generic
+    /// path would clear the cached subscriber and its hash before
+    /// `SubscriberService.reconcileAdoptedDevice(_:)` can log in again.
+    ///
+    /// One attempt per token per session. A second 409 for the token throws `original`,
+    /// and the SDK keeps the old token, as in 0.4.0.
+    private func adoptDevice(
+        holding token: String,
+        _ device: Device,
+        original: PushFireError
+    ) async throws -> Device {
+        guard tokenConflictAttempts.insert(token).inserted else {
+            logger.warning(
+                "update-device refused the new push token again (409 device_token_exists). "
+                    + "The SDK keeps the old token for this session")
+            throw original
+        }
+        logger.warning(
+            "Another device in this project has the new push token "
+                + "(409 device_token_exists) - registering it and adopting that device")
+        let generation = await sessionGeneration()
+        let (registered, subscriberId) = try await register(device)
+        guard let id = registered.id else { throw original }
+        adoptedDevice = AdoptedDevice(
+            deviceId: id, subscriberId: subscriberId, generation: generation)
+        return registered
     }
 
     // MARK: - Recovery

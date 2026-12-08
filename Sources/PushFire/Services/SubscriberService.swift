@@ -406,6 +406,117 @@ actor SubscriberService {
         return true
     }
 
+    // MARK: - Adopted device (409 device_token_exists)
+
+    /// What `reconcileAdoptedDevice(_:)` did.
+    enum AdoptionOutcome: Sendable, Equatable {
+        /// Nothing to do: the device already belongs to the cached subscriber, the server
+        /// returned no subscriber, or a login or logout happened since.
+        case unchanged
+        /// The cached subscriber logged in again on the adopted device.
+        case loggedIn(Subscriber)
+        /// The login again failed. The cached subscriber was cleared (decision 001).
+        case loggedOut
+        /// The app is anonymous: the adopted device was detached from the other subscriber.
+        case detached
+        /// The detach failed. A transient failure is saved as a pending logout.
+        case notDetached
+    }
+
+    /// Brings the subscriber state in line with a device adopted after a 409
+    /// `device_token_exists` (decision 005).
+    ///
+    /// - A logged-in app logs the cached external id in again on the adopted device, with
+    ///   the hash stored for that external id. The cached profile stays.
+    /// - An anonymous app never takes over the other subscriber. It calls logout-subscriber
+    ///   for the adopted device, so the server moves it to a new anonymous subscriber.
+    ///   With identity verification on and an identified other subscriber, the public key
+    ///   cannot do this (401). The device then stays linked until the app logs a user in.
+    ///
+    /// Skipped when a login or logout ran after register-device went out. Must not run
+    /// inside a device registration.
+    func reconcileAdoptedDevice(_ adopted: AdoptedDevice) async -> AdoptionOutcome {
+        (try? await exclusive { await self.reconcileAdoptedDeviceLocked(adopted) }) ?? .unchanged
+    }
+
+    private func reconcileAdoptedDeviceLocked(_ adopted: AdoptedDevice) async -> AdoptionOutcome {
+        guard adopted.generation == generation else {
+            logger.debug("A login or logout ran after the device was adopted - nothing to do")
+            return .unchanged
+        }
+        if let current = currentSubscriber(), let currentId = current.id {
+            guard adopted.subscriberId != currentId else { return .unchanged }
+            return await loginAgain(current, on: adopted.deviceId)
+        }
+        guard let other = adopted.subscriberId else { return .unchanged }
+        return await detach(adopted.deviceId, from: other)
+    }
+
+    private func loginAgain(_ current: Subscriber, on deviceId: String) async -> AdoptionOutcome {
+        generation += 1
+        defer { generation += 1 }
+        logger.info("Logging \(current.externalId) in again on the adopted device \(deviceId)")
+        do {
+            // The external id only: the server keeps the profile it has.
+            let response: IdentifierResponse = try await apiClient.send(
+                .loginSubscriber,
+                body: LoginBody(
+                    deviceId: deviceId,
+                    externalId: current.externalId,
+                    name: nil,
+                    email: nil,
+                    phone: nil,
+                    metadata: nil
+                ),
+                identityHash: storedIdentityHash(for: current.externalId)
+            )
+            guard let subscriberId = response.resolvedSubscriberId else {
+                throw PushFireError.subscriber(
+                    "Subscriber login succeeded but no subscriber id was returned")
+            }
+            generation += 1
+            let subscriber = Subscriber(
+                id: subscriberId,
+                deviceId: deviceId,
+                externalId: current.externalId,
+                name: current.name,
+                email: current.email,
+                phone: current.phone,
+                metadata: current.metadata
+            )
+            persist(subscriber)
+            return .loggedIn(subscriber)
+        } catch {
+            logger.warning(
+                "Login again on the adopted device failed - clearing the cached subscriber",
+                error)
+            clear()
+            return .loggedOut
+        }
+    }
+
+    private func detach(_ deviceId: String, from other: String) async -> AdoptionOutcome {
+        generation += 1
+        defer { generation += 1 }
+        logger.info("Detaching the adopted device \(deviceId) from subscriber \(other)")
+        // No hash: the app has none for another user.
+        let pending = PendingLogout(deviceId: deviceId, subscriberId: other, hash: nil)
+        do {
+            try await sendLogout(pending)
+            return .detached
+        } catch {
+            if Self.isFinal(error) {
+                logger.warning(
+                    "Could not detach the adopted device from the other subscriber. It stays "
+                        + "linked until the app logs a user in",
+                    error)
+            } else {
+                savePendingLogout(pending)
+            }
+            return .notDetached
+        }
+    }
+
     // MARK: - Identity hash
 
     /// Stores an identity hash for `externalId`, or for the logged-in subscriber when
