@@ -20,7 +20,9 @@ See `CONTRIBUTING.md`. In short:
   (HTTP client, error parsing), `Services/` (device, subscriber, tag, workflow), `Models/`,
   `Platform/` (store, permission, token, lifecycle; `Live/` implementations)
 - `Sources/PushFireFirebaseAuth/`, `Sources/PushFireSupabaseAuth/` - optional auth providers
-- `Tests/` - Swift Testing suites with fakes (no network)
+- `Sources/PushFireAnalyticsCore/` - internal target (`package` access): push payload, message events, queue, App Group storage
+- `Sources/PushFireNotificationExtension/` - product for a Notification Service Extension: delivery receipts, no Firebase
+- `Tests/` - Swift Testing suites with fakes (no network); four bundles, including `PushFireNotificationExtensionTests`
 - `Example/` - sample app (XcodeGen)
 
 ## Conventions

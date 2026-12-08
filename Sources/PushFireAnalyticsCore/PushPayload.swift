@@ -9,7 +9,7 @@ package enum PushPayload {
     /// Longer values are not PushFire message IDs. A real one is about 45 characters.
     private static let maximumLength = 200
 
-    /// The payload key that carries the push link (backend PR #253). Like `pf_mid` it is a
+    /// The payload key that carries the push link (backend PR #253, decision 051). Like `pf_mid` it is a
     /// key of the FCM `data` object, so a top-level key of the APNs `userInfo`.
     package static let linkKey = "link"
 

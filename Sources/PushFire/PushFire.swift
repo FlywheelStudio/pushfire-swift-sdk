@@ -12,7 +12,7 @@ import UserNotifications
 /// ```
 public final class PushFire: Sendable {
     /// This SDK's version, matching the released git tag.
-    public static let sdkVersion = "0.4.0"
+    public static let sdkVersion = "0.5.0"
 
     private let core: PushFireCore
 

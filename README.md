@@ -2,7 +2,7 @@
 
 A native Swift SDK for integrating with the PushFire push notification platform. It handles
 device registration with Firebase Cloud Messaging, subscriber login with identity
-verification, tag management, and notification permission state. Requires iOS 16.0+ and Swift Package
+verification, tag management, notification permission state, tap handling and push receipts. Requires iOS 16.0+ and Swift Package
 Manager.
 
 ## Installation
@@ -13,7 +13,7 @@ In Xcode, File → Add Package Dependencies, and enter:
 https://github.com/FlywheelStudio/pushfire-swift-sdk
 ```
 
-Choose "Up to Next Major Version" from `0.4.0`, and add the `PushFire` library. Add
+Choose "Up to Next Major Version" from `0.5.0`, and add the `PushFire` library. Add
 `PushFireFirebaseAuth` or `PushFireSupabaseAuth` as well only if you want subscribers
 logged in automatically from your auth state.
 
@@ -21,7 +21,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.4.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.5.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -33,6 +33,9 @@ targets: [
 `PushFire` is the only product the core SDK needs, and it links `FirebaseMessaging` only. A
 consumer who wants neither Firebase Auth nor Supabase Auth integration downloads neither
 dependency — the split exists specifically so those two libraries stay opt-in.
+
+Add `PushFireNotificationExtension` to a Notification Service Extension target only if you want
+delivery receipts (see [Push receipts](#push-receipts)). It does not link Firebase.
 
 ## Firebase setup
 
@@ -151,7 +154,7 @@ retry.
 
 ## Configuration
 
-`PushFireConfiguration` has seven properties. Only `apiKey` is required.
+`PushFireConfiguration` has eight properties. Only `apiKey` is required.
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -162,6 +165,7 @@ retry.
 | `requestNotificationPermission` | `Bool` | `true` | Request the notification permission during `configure`. |
 | `registerWithoutPrompt` | `Bool` | `false` | See below. |
 | `userDefaultsSuiteName` | `String?` | `nil` | `UserDefaults` suite for SDK state. Pass an app-group suite to share state with a Notification Service Extension. |
+| `appGroup` | `String?` | `nil` | The App Group shared with your Notification Service Extension. The SDK writes the API key, the base URL and the device id there for delivery receipts. See [Push receipts](#push-receipts). |
 
 **`registerWithoutPrompt`** only has an effect when `requestNotificationPermission` is
 `false`. When both are set that way, the SDK still triggers remote-notification
@@ -296,6 +300,18 @@ try await PushFire.shared.updateTags([("plan", "enterprise")])
 try await PushFire.shared.removeTags(["plan", "region"])
 ```
 
+The calls above take the tag **id**. To use the tag **key** you see in the console, call the
+key variants. They return nothing, because the API returns no tag id for a key:
+
+```swift
+try await PushFire.shared.addTag(key: "plan", value: "pro")
+try await PushFire.shared.updateTag(key: "plan", value: "enterprise")
+try await PushFire.shared.removeTag(key: "plan")
+```
+
+A key must have 1 to 64 characters. The SDK throws `PushFireError.configuration` before any
+request for an empty or longer key. The bulk calls take tag ids only.
+
 `addTag`, `updateTag`, `setNotificationEnabled`, and the other `@discardableResult` methods
 are marked that way deliberately — call them without `_ = ` when you do not need the return
 value.
@@ -319,6 +335,36 @@ let synced = try await PushFire.shared.syncNotificationPermission()
 // Opens this app's page in Settings. @discardableResult.
 let opened = try await PushFire.shared.openNotificationSettings()
 ```
+
+#### Notification taps
+
+Call `PushFire.notificationOpened(from:)` from your notification center delegate. It sends the
+`opened` receipt and returns the push link and the data:
+
+```swift
+func userNotificationCenter(
+    _ center: UNUserNotificationCenter,
+    didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+) {
+    if let opened = PushFire.notificationOpened(from: response), let link = opened.link {
+        // Route the link: a custom scheme (myapp://workout/42) or a web URL.
+        handle(link)
+    }
+    completionHandler()
+}
+```
+
+- `notificationOpened(from:)` is static. It works before `configure` completes, because a tap
+  that starts the app reaches the delegate first. It never throws.
+- It returns nil for the dismiss action. For every other action it returns a
+  `PushFireNotificationOpened`:
+  - `link`: the push link as a `URL`, from `data.link` (a top-level `link` string in
+    `userInfo`). Nil when the push has no link or the value has no scheme.
+  - `data`: the full `userInfo`.
+  - `messageId`: the PushFire message id (`pf_mid`). Nil for a push that PushFire did not send.
+- The SDK does not open the link. Your app routes it.
+- `PushFire.notificationOpened(userInfo:)` does the same from the payload.
 
 `openNotificationSettings()` cannot itself throw — it has no `throws` in its own signature —
 but calling it still reads `try await PushFire.shared.openNotificationSettings()` because the
@@ -514,7 +560,89 @@ The SDK keeps the device registered without app code:
   is already detached from that subscriber. `logout()` clears the local session and does not
   throw.
 
-`PushFireError.isDeviceNotFound` and `isSubscriberDeviceNotFound` classify these responses.
+- **Push token on another device.** If `update-device` answers `409 device_token_exists`,
+  another device row in the project has the new token. The SDK registers the token and uses
+  the device id that PushFire returns. It never takes over the subscriber of that row: it logs
+  the device out of that subscriber, without a hash. A logged-in app then logs in again with
+  its external id and its stored identity hash, and emits `.subscriberLoggedIn`. If that logout
+  fails (for example `401` on a project with identity verification on), the SDK keeps the new
+  device id, does not log in, logs one warning and does not try again. The device stays on the
+  other subscriber until the next `login`. The SDK does this at most once per token per
+  session.
+- **Login and logout order.** `login` and `logout` run one at a time and wait for a
+  registration in flight. A `register-device` reply that arrives after a login or a logout does
+  not change the new session.
+- **Failed logout.** If `logout()` fails with a network error, 408, 429 or 5xx, the SDK still
+  clears the local session and throws. It keeps the request in the Keychain and sends it again
+  on launch and on foreground, until it succeeds or a new `login` replaces it.
+- **First registration.** If the first `register-device` fails, the SDK tries again when the
+  app comes to the foreground.
+
+`PushFireError.isDeviceNotFound`, `isSubscriberDeviceNotFound`, `isSubscriberNotFound` and
+`isDeviceTokenExists` classify these responses.
+
+## Push receipts
+
+PushFire counts each push as **delivered** and **opened** when the project has push analytics
+on. The SDK sends the receipts to `track-message-events`.
+
+- **Opened.** `PushFire.notificationOpened(from:)` records it (see
+  [Notification taps](#notification-taps)).
+- **Delivered.** iOS runs no app code when a push arrives, so the receipt comes from a
+  Notification Service Extension. PushFire sends every push with `mutable-content: 1`, so iOS
+  starts the extension.
+- Only a push that PushFire sent (it carries `pf_mid`) gets a receipt.
+- A receipt that fails with a network error, 408, 429 or 5xx stays in a queue. The app sends it
+  on the next launch or foreground.
+- When push analytics is off for the project, the API answers `403 feature_disabled`. The SDK
+  drops the receipts and sends no more until the next launch. No error reaches the app.
+
+### Set up delivery receipts
+
+1. In Xcode, add a **Notification Service Extension** target.
+2. Add the **App Groups** capability to the app target and to the extension target, with the
+   same group, for example `group.com.example.app`.
+3. Add the `PushFireNotificationExtension` product to the extension target.
+4. Pass the group to the app's configuration:
+
+   ```swift
+   try await PushFire.configure(
+       PushFireConfiguration(apiKey: "pf_pk_your_public_key", appGroup: "group.com.example.app")
+   )
+   ```
+
+5. In the extension, subclass `PushFireNotificationService`, and set the `PushFireAppGroup` key
+   of the extension's Info.plist to the group:
+
+   ```swift
+   import PushFireNotificationExtension
+
+   final class NotificationService: PushFireNotificationService {}
+   ```
+
+If your app already has an extension, call the helper from it instead, and then call the
+content handler yourself:
+
+```swift
+import PushFireNotificationExtension
+import UserNotifications
+
+final class NotificationService: UNNotificationServiceExtension {
+    override func didReceive(
+        _ request: UNNotificationRequest,
+        withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
+    ) {
+        Task {
+            await PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app")
+            contentHandler(request.content)  // or your changed content
+        }
+    }
+}
+```
+
+`reportDelivery` never throws and returns within about 3 seconds (`timeout`), also when the
+network is down. A failed report stays in the App Group, and the app sends it later. Without an
+App Group, pass `apiKey:` (subclass: override `apiKey`).
 
 ## Optimal delivery
 
@@ -523,8 +651,8 @@ gives PushFire what it needs automatically. You write no code.
 
 - **Time zone.** Every `register-device` and `update-device` call sends the device's IANA
   time zone (`TimeZone.current.identifier`, for example `Europe/Madrid`) as `timezone`.
-- **App-open activity.** When the app launches or becomes active, the SDK sends the current
-  device to `update-device`, at most once every 30 minutes. Any other device call in that
+- **App-open activity.** When the app launches or becomes active, the SDK sends the device id
+  and the time zone to `update-device`, at most once every 30 minutes. Any other device call in that
   window counts, so the SDK never sends a second one. PushFire records each call as an
   activity sample and learns the subscriber's best hour from them.
 
@@ -605,11 +733,20 @@ by `PushFireConfiguration.userDefaultsSuiteName` — under these keys:
   the epoch, as a string). The Flutter SDK uses the same key.
 - `pushfire_last_device_activity_at` — when `update-device` last succeeded or the SDK last
   sent a session ping (milliseconds since the epoch, as a string). It throttles the ping.
+- `pushfire_message_event_queue` — push receipts not sent yet.
+- `pushfire_reported_capabilities` — the last capabilities (for example, whether the app has a
+  Notification Service Extension) that PushFire accepted.
+
+With `appGroup` set, the group's `UserDefaults` also holds `pushfire_extension_config` (the API
+key, the base URL and the device id) and `pushfire_extension_pending_events` (delivery receipts
+that the extension could not send).
 
 The identity hash is not in `UserDefaults`. The SDK stores it, with the external id it
 belongs to, in the Keychain: a generic-password item with service `app.pushfire.sdk` (plus
 `.<userDefaultsSuiteName>` when set) and account `pushfire_identity`, readable after the
-first unlock and never copied to another device. `logout()` and `reset()` remove it.
+first unlock and never copied to another device. `logout()` and `reset()` remove it. A logout
+that failed is kept in the same place, under account `pushfire_pending_logout`, because it
+holds the hash.
 
 `UserDefaults` storage is an unencrypted plist inside the app container. It is readable on
 a jailbroken device and is included in unencrypted device backups. Setting
