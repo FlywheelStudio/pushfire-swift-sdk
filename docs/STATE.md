@@ -2,7 +2,9 @@
 
 ## In progress
 
-None.
+| Feature | Step | WIP |
+| --- | --- | --- |
+| Swift SDK 0.5.0: state races (#16), 409 option A, tag keys (#18), push receipts, tap callback (#15) | Build on `feature/0.5.0` | [wip/0.5.0.md](wip/0.5.0.md) |
 
 ## Completed
 

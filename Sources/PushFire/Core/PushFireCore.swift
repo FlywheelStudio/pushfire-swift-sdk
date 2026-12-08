@@ -112,7 +112,9 @@ actor PushFireCore {
         // before the foreground observer is listening. Off the critical path, so a slow
         // ping never holds up configure; shutdown() cancels it with the observers.
         observers.append(
-            Task { [deviceService] in
+            Task { [deviceService, subscriberService] in
+                // A logout that failed in an earlier session (issue #16, case 2).
+                await subscriberService.retryPendingLogout()
                 await deviceService.sendSessionPingIfDue()
             }
         )
@@ -134,13 +136,27 @@ actor PushFireCore {
     }
 
     /// Clears a cached subscriber that register-device says this device no longer
-    /// belongs to, and tells the app with `.subscriberLoggedOut`.
+    /// belongs to, and tells the app with `.subscriberLoggedOut`. A reply from before the
+    /// latest login or logout is ignored. When the server still links the device to the
+    /// subscriber of a failed logout, the logout is sent again.
     func observeRegisteredSubscriber() async {
         let subscriberService = self.subscriberService
         let broadcaster = self.broadcaster
-        await deviceService.setRegisteredSubscriberObserver { subscriberId in
-            if await subscriberService.handleRegisteredSubscriber(subscriberId) {
+        await deviceService.setSessionGeneration {
+            await subscriberService.currentGeneration()
+        }
+        await deviceService.setRegisteredSubscriberObserver { subscriberId, generation in
+            if await subscriberService.handleRegisteredSubscriber(
+                subscriberId, requestGeneration: generation)
+            {
                 await broadcaster.emit(.subscriberLoggedOut)
+            }
+            if let subscriberId,
+                await subscriberService.pendingLogoutSubscriberId() == subscriberId
+            {
+                // Not awaited: this runs inside a registration, and the retry waits for
+                // the session queue, which can wait for the registration.
+                Task { await subscriberService.retryPendingLogout() }
             }
         }
     }
@@ -205,8 +221,16 @@ actor PushFireCore {
     /// device call went out in the last 30 minutes. The ping lives here, not in the
     /// public `syncNotificationPermission()`, so an app calling that method gets no
     /// extra request.
+    ///
+    /// A device with no stored id registers first: its first registration failed or had
+    /// no token (issue #16, case 3). Then a failed logout is sent again.
     private func handleForeground() async {
-        _ = await syncNotificationPermission()
+        if await deviceService.deviceId() == nil {
+            await autoRegisterDevice()
+        } else {
+            _ = await syncNotificationPermission()
+        }
+        await subscriberService.retryPendingLogout()
         await deviceService.sendSessionPingIfDue()
     }
 

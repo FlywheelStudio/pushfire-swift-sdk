@@ -75,12 +75,32 @@ actor DeviceService {
     private var recoveryBlockedUntil: Date?
 
     /// Called after every successful register-device call with the subscriber id the
-    /// server returned for this device. `PushFireCore` uses it to drop a cached
-    /// subscriber that the device no longer belongs to.
-    private var registeredSubscriberObserver: (@Sendable (String?) async -> Void)?
+    /// server returned for this device, and the session generation read before the
+    /// request went out. `PushFireCore` uses it to drop a cached subscriber that the device
+    /// no longer belongs to. The observer runs inside a registration, so it must not wait
+    /// for login, logout or the pending-logout retry: they wait for the registration.
+    private var registeredSubscriberObserver: (@Sendable (String?, Int) async -> Void)?
 
-    func setRegisteredSubscriberObserver(_ observer: (@Sendable (String?) async -> Void)?) {
+    /// The subscriber session generation. Login and logout change it, so a register-device
+    /// reply to a request sent before them is not used to clear the new session.
+    private var sessionGeneration: @Sendable () async -> Int = { 0 }
+
+    func setRegisteredSubscriberObserver(
+        _ observer: (@Sendable (String?, Int) async -> Void)?
+    ) {
         registeredSubscriberObserver = observer
+    }
+
+    func setSessionGeneration(_ provider: @escaping @Sendable () async -> Int) {
+        sessionGeneration = provider
+    }
+
+    /// Waits for the registration in flight, if any. Never throws: the caller only needs
+    /// the registration to be over.
+    func waitForRegistration() async {
+        if let running = registrationTask {
+            _ = try? await running.value
+        }
     }
 
     init(
@@ -393,7 +413,7 @@ actor DeviceService {
 
     // MARK: - Session ping
 
-    /// Sends the full device body to update-device so the server records an activity
+    /// Sends `{id, timezone}` to update-device so the server records an activity
     /// sample (Optimal delivery learns each subscriber's best hour from these). At most
     /// once per `sessionPingInterval`, counting every register-device and update-device
     /// call. Skips when no device is registered or a registration is in flight.
@@ -403,36 +423,33 @@ actor DeviceService {
     /// foreground. It does not recover a deleted device; the daily re-register does.
     func sendSessionPingIfDue() async {
         guard registrationTask == nil else { return }
-        guard let deviceId = store.string(forKey: StorageKey.deviceId),
-            let fcmToken = store.string(forKey: StorageKey.fcmToken)
-        else { return }
+        guard let deviceId = store.string(forKey: StorageKey.deviceId) else { return }
         guard isSessionPingDue() else { return }
 
         // Stamp before the call: a failing ping must not retry on every foreground.
         stamp(StorageKey.lastDeviceActivityAt)
 
+        // Only the id and the time zone. update-device PATCH is a partial update, so the
+        // server keeps the other fields. A full body would carry the stored token: if a
+        // token-refresh PATCH is still in flight and the ping lands last, the server would
+        // keep the old token (issue #16, case 4).
         let info = await deviceInfo.deviceInfo()
-        let osPermission = await permissions.authorizationStatus().isEnabled
-        let preference = store.bool(forKey: StorageKey.notificationPreference) ?? true
-        let device = Device(
-            id: deviceId,
-            fcmToken: fcmToken,
-            os: info.os,
-            osVersion: info.osVersion,
-            language: info.language,
-            manufacturer: info.manufacturer,
-            model: info.model,
-            appVersion: info.appVersion,
-            pushNotificationEnabled: osPermission && preference,
-            timezone: info.timezone
-        )
-
         do {
-            try await update(device)
+            try await apiClient.send(
+                .updateDevice,
+                body: SessionPingBody(id: deviceId, timezone: info.timezone)
+            )
+            stamp(StorageKey.lastDeviceActivityAt)
             logger.debug("Session ping sent for device \(deviceId)")
         } catch {
             logger.debug("Session ping failed", error)
         }
+    }
+
+    /// The session ping body: `{id, timezone}`. A nil time zone is left out.
+    private struct SessionPingBody: Encodable {
+        let id: String
+        let timezone: String?
     }
 
     /// A time stored as milliseconds since the epoch, or nil if absent or unreadable.
@@ -452,6 +469,9 @@ actor DeviceService {
     /// The server answers with the device id and the id of the subscriber the device
     /// belongs to. For a known token it returns the existing ids.
     private func create(_ device: Device) async throws -> Device {
+        // Read before the request: a login or logout during the request makes the
+        // reply's subscriber stale.
+        let generation = await sessionGeneration()
         let response: IdentifierResponse = try await apiClient.send(
             .registerDevice,
             body: device.withoutId
@@ -462,7 +482,8 @@ actor DeviceService {
             )
         }
         stamp(StorageKey.lastRegisteredAt)
-        await registeredSubscriberObserver?(response.subscriberId ?? response.data?.subscriberId)
+        await registeredSubscriberObserver?(
+            response.subscriberId ?? response.data?.subscriberId, generation)
         return device.with(id: id)
     }
 
@@ -532,6 +553,9 @@ actor DeviceService {
     ) async throws -> T {
         try await beginRecovery(original)
         do {
+            // A registration that started before this recovery read the rejected device
+            // id and would write it back. Let it finish, then start a new one.
+            await waitForRegistration()
             store.remove(forKey: StorageKey.deviceId)
             guard let device = try await registerDevice() else {
                 throw original
