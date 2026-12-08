@@ -385,6 +385,18 @@ actor PushFireCore {
         try await tagService.removeTag(tagId)
     }
 
+    func addTag(key: String, value: String) async throws {
+        try await tagService.addTag(key: key, value: value)
+    }
+
+    func updateTag(key: String, value: String) async throws {
+        try await tagService.updateTag(key: key, value: value)
+    }
+
+    func removeTag(key: String) async throws {
+        try await tagService.removeTag(key: key)
+    }
+
     func addTags(_ tags: [(String, String)]) async throws -> BulkTagResult {
         try await tagService.addTags(tags)
     }

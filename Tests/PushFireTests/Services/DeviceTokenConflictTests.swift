@@ -240,7 +240,10 @@ private func paths(_ transport: FakeTransport) async -> [String] {
         #expect(subscriber?.id == "sub_1")
         #expect(subscriber?.deviceId == "dev_other")
         #expect(subscriber?.name == "Jane")
-        #expect(secureStore.string(forKey: SecureStorageKey.identity) == identity("user_1", hashA))
+        let stored = try #require(secureStore.string(forKey: SecureStorageKey.identity))
+        #expect(
+            try JSONDecoder().decode(IdentityCredential.self, from: Data(stored.utf8))
+                == IdentityCredential(externalId: "user_1", hash: hashA))
 
         var seen: [PushFireEvent] = []
         var iterator = events.makeAsyncIterator()

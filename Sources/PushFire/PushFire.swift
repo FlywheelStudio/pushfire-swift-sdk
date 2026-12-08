@@ -251,6 +251,28 @@ public final class PushFire: Sendable {
         try await core.removeTag(tagId)
     }
 
+    /// Adds a tag to the logged-in subscriber, naming the tag by its key instead of its id.
+    ///
+    /// A tag key is the readable name you gave the tag in the console, unique per project,
+    /// for example `plan`. You do not need to look up the tag's id first.
+    ///
+    /// - Throws: `PushFireError.tag` when no subscriber is logged in.
+    ///   `PushFireError.configuration` when `key` is empty or longer than 64 characters.
+    ///   `PushFireError.api` when the API refuses the call, for example for an unknown key.
+    public func addTag(key: String, value: String) async throws {
+        try await core.addTag(key: key, value: value)
+    }
+
+    /// Changes the value of a tag on the logged-in subscriber, naming the tag by its key.
+    public func updateTag(key: String, value: String) async throws {
+        try await core.updateTag(key: key, value: value)
+    }
+
+    /// Removes a tag from the logged-in subscriber, naming the tag by its key.
+    public func removeTag(key: String) async throws {
+        try await core.removeTag(key: key)
+    }
+
     /// Adds several tags in order, reporting successes and failures separately.
     @discardableResult
     public func addTags(_ tags: [(String, String)]) async throws -> BulkTagResult {
