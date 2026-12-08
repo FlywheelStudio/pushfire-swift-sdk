@@ -16,10 +16,18 @@
 - Push receipts. A tap on a PushFire push (it carries `pf_mid`) sends an `opened` receipt to
   `track-message-events`. A failed receipt stays in a queue and goes out on the next launch or
   foreground.
+- Automatic open tracking, on by default (`PushFireConfiguration.trackNotificationOpens`).
+  `configure` puts a proxy in front of the app's `UNUserNotificationCenterDelegate`. The proxy
+  records every tap that iOS delivers after `configure` starts, then passes the call on to the
+  app's delegate unchanged. It stays in front when the app sets a new delegate. A tap that
+  starts the app is recorded when `configure` starts on the main thread during launch. Each
+  message counts as opened one time, also when the app calls `notificationOpened(from:)` too.
+  `UNUserNotificationCenter.current().delegate` returns the proxy. Pass
+  `trackNotificationOpens: false` to keep the delegate untouched.
 - Delivery receipts. The new `PushFireNotificationExtension` product reports `delivered` from a
   Notification Service Extension. Subclass `PushFireNotificationService`, or call
-  `PushFireDelivery.reportDelivery(of:appGroup:apiKey:baseURL:timeout:)` from your own
-  extension. The report waits at most 3 seconds, never throws, and the extension always shows
+  `PushFireDelivery.reportDelivery(of:appGroup:apiKey:baseURL:timeout:completion:)` from your
+  own extension (an `async` form without `completion` also exists). The report waits at most 3 seconds, never throws, and the extension always shows
   the notification. Set `PushFireConfiguration.appGroup` in the app, and the same App Group in
   the extension, so the extension can read the API key and the device id.
 - Tag calls by tag key (issue #18): `addTag(key:value:)`, `updateTag(key:value:)` and

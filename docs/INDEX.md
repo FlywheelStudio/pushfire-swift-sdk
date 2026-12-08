@@ -12,3 +12,4 @@
 - [decisions/003-tag-calls-accept-tag-key.md](decisions/003-tag-calls-accept-tag-key.md) - every SDK accepts a tag key in tag calls (built here in 0.5.0)
 - [decisions/004-no-bulk-tag-calls-in-the-beta-sdks.md](decisions/004-no-bulk-tag-calls-in-the-beta-sdks.md) - the React Native and Android betas ship without bulk tag calls
 - [decisions/005-device-token-exists-adopt-the-device.md](decisions/005-device-token-exists-adopt-the-device.md) - on 409 `device_token_exists`, register the token, adopt the device, detach the other subscriber first (option A)
+- [decisions/006-record-every-notification-open.md](decisions/006-record-every-notification-open.md) - the SDK records every notification tap through a delegate proxy, opt-out with `trackNotificationOpens` (Erik, 2026-12-08)

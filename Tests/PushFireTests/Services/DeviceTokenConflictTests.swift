@@ -233,6 +233,7 @@ private func paths(_ transport: FakeTransport) async -> [String] {
         await core.start()
         // A foreground must not send the logout again.
         lifecycle.emitDidBecomeActive()
+        #expect(await waitUntil { await transport.recorded.count >= 3 })
         try await Task.sleep(nanoseconds: 100_000_000)
 
         #expect(
@@ -337,6 +338,7 @@ private func paths(_ transport: FakeTransport) async -> [String] {
 
             await core.start()
             lifecycle.emitDidBecomeActive()
+            #expect(await waitUntil { await transport.recorded.count >= 3 })
             try await Task.sleep(nanoseconds: 100_000_000)
 
             #expect(

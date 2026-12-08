@@ -52,6 +52,16 @@ public struct PushFireConfiguration: Sendable {
     /// Groups capability with this group. Nil when the app has no extension.
     public let appGroup: String?
 
+    /// Records an `opened` receipt for every notification tap without app code. Default true.
+    ///
+    /// When true, `configure` puts a small proxy in front of the app's
+    /// `UNUserNotificationCenterDelegate`. The proxy records the tap, then passes every call
+    /// to the app's delegate unchanged. It stays in front when the app sets a new delegate.
+    /// `UNUserNotificationCenter.current().delegate` then returns the proxy, not your object.
+    /// Set false to keep the delegate untouched; then call `PushFire.notificationOpened(from:)`
+    /// in your delegate for every tap.
+    public let trackNotificationOpens: Bool
+
     public init(
         apiKey: String,
         baseURL: URL = URL(string: "https://api.pushfire.app/functions/v1/")!,
@@ -60,7 +70,8 @@ public struct PushFireConfiguration: Sendable {
         requestNotificationPermission: Bool = true,
         registerWithoutPrompt: Bool = false,
         userDefaultsSuiteName: String? = nil,
-        appGroup: String? = nil
+        appGroup: String? = nil,
+        trackNotificationOpens: Bool = true
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
@@ -70,6 +81,7 @@ public struct PushFireConfiguration: Sendable {
         self.registerWithoutPrompt = registerWithoutPrompt
         self.userDefaultsSuiteName = userDefaultsSuiteName
         self.appGroup = appGroup
+        self.trackNotificationOpens = trackNotificationOpens
     }
 
     /// Throws if the configuration cannot be used.
@@ -97,7 +109,8 @@ extension PushFireConfiguration: CustomStringConvertible, CustomDebugStringConve
         requestNotificationPermission: \(requestNotificationPermission), \
         registerWithoutPrompt: \(registerWithoutPrompt), \
         userDefaultsSuiteName: \(userDefaultsSuiteName ?? "nil"), \
-        appGroup: \(appGroup ?? "nil"))
+        appGroup: \(appGroup ?? "nil"), \
+        trackNotificationOpens: \(trackNotificationOpens))
         """
     }
 
@@ -115,6 +128,7 @@ extension PushFireConfiguration: CustomStringConvertible, CustomDebugStringConve
                 "registerWithoutPrompt": registerWithoutPrompt,
                 "userDefaultsSuiteName": userDefaultsSuiteName as Any,
                 "appGroup": appGroup as Any,
+                "trackNotificationOpens": trackNotificationOpens,
             ],
             displayStyle: .struct
         )

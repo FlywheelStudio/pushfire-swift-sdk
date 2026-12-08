@@ -125,7 +125,8 @@ public struct PushFireConfiguration: Sendable {
     public let registerWithoutPrompt: Bool  // default false, provisional auth when true and requestNotificationPermission is false
     public let userDefaultsSuiteName: String?  // default nil; set for app-group sharing with a Notification Service Extension
     public let appGroup: String?  // default nil; App Group shared with the Notification Service Extension, for delivery receipts
-    public init(apiKey: String, baseURL: URL = ..., enableLogging: Bool = false, timeout: TimeInterval = 30, requestNotificationPermission: Bool = true, registerWithoutPrompt: Bool = false, userDefaultsSuiteName: String? = nil, appGroup: String? = nil)
+    public let trackNotificationOpens: Bool  // default true; a proxy in front of the UNUserNotificationCenter delegate records every tap
+    public init(apiKey: String, baseURL: URL = ..., enableLogging: Bool = false, timeout: TimeInterval = 30, requestNotificationPermission: Bool = true, registerWithoutPrompt: Bool = false, userDefaultsSuiteName: String? = nil, appGroup: String? = nil, trackNotificationOpens: Bool = true)
     public func validate() throws
 }
 
@@ -378,11 +379,19 @@ func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive respo
 
 - Static; safe before `configure` completes (a cold-start tap reaches the delegate first). Never throws.
 - The push link is `data.link`: a top-level `link` string in `userInfo` (backend decision 051).
-- For a PushFire push (`pf_mid` present) it also sends the `opened` receipt.
+- For a PushFire push (`pf_mid` present) it also sends the `opened` receipt, one time per
+  message: no double count with automatic tracking.
+- Automatic tracking (`trackNotificationOpens`, default true): `configure` wraps the app's
+  `UNUserNotificationCenterDelegate` in a proxy that records each tap and forwards every call
+  unchanged; it rewraps a delegate set later (next main run loop turn, at most 20 times). It
+  records taps delivered after `configure` starts, including the launch tap when `configure`
+  starts on the main thread during launch. Not recorded: the dismiss action, taps delivered
+  before `configure` starts, or anything with `trackNotificationOpens: false`.
+  `UNUserNotificationCenter.current().delegate` returns the proxy; do not cast it to the app's class.
 
 ## Push receipts (delivered and opened)
 
-- `opened`: sent by `PushFire.notificationOpened(from:)`.
+- `opened`: recorded automatically for each tap (see above), or by `PushFire.notificationOpened(from:)`.
 - `delivered`: needs a Notification Service Extension. PushFire sends every push with
   `mutable-content: 1`. Setup:
   1. App Groups capability on the app and the extension, same group.
@@ -390,8 +399,9 @@ func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive respo
   3. Extension target depends on `PushFireNotificationExtension`, and either:
      - `final class NotificationService: PushFireNotificationService {}` with Info.plist key
        `PushFireAppGroup` = the group, or
-     - in an existing extension: `await PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app")`,
-       then call `contentHandler` yourself. It never throws and returns within about 3 s.
+     - in an existing extension's `didReceive`: `PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app") { contentHandler(request.content) }`.
+       The closure runs one time, within about 3 s. Do not wrap the async form in a `Task` in
+       `didReceive`: Swift 6 rejects capturing the request and the handler.
 - `403 feature_disabled` (push analytics off for the project) is normal: the SDK drops the
   receipts and stops until the next launch, with no error to the app. Do not retry it.
 - Network error, 408, 429, 5xx: the receipt stays queued and goes out on the next launch or

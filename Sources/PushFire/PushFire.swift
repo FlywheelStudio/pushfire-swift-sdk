@@ -49,6 +49,9 @@ public final class PushFire: Sendable {
         pushTokenProvider: (any PushTokenProvider)? = nil
     ) async throws {
         try configuration.validate()
+        if configuration.trackNotificationOpens {
+            installNotificationOpenTracking()
+        }
 
         let task = lock.withLock { () -> Task<PushFire, any Error> in
             if let existing = Self.configureTask {
@@ -99,6 +102,7 @@ public final class PushFire: Sendable {
             let existing = Self.configureTask
             Self.configureTask = nil
             Self.instance = nil
+            Self.openedMessageIds.removeAll()
             return existing
         }
 
@@ -400,8 +404,10 @@ public final class PushFire: Sendable {
     /// Handles a tap on a notification: reports `opened` to PushFire and returns the push
     /// link and the data.
     ///
-    /// Call it from your `UNUserNotificationCenterDelegate`. The SDK does not take the
-    /// delegate and does not open the link: your app decides what to do.
+    /// Call it from your `UNUserNotificationCenterDelegate` to get the link. The SDK does
+    /// not open the link: your app decides what to do. With
+    /// `PushFireConfiguration.trackNotificationOpens` on (the default), the SDK already
+    /// records the `opened` receipt for the tap; this call then does not count it again.
     ///
     /// ```swift
     /// func userNotificationCenter(
@@ -449,6 +455,28 @@ public final class PushFire: Sendable {
 
     // MARK: - Push receipts
 
+    /// Puts the tap proxy in front of the app's notification delegate. On the main thread
+    /// it runs before `configure` reaches its first `await`, so a tap that starts the app
+    /// finds the proxy when `configure` runs during launch.
+    private static func installNotificationOpenTracking() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { NotificationOpenTracker.installOnCurrentCenter() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { NotificationOpenTracker.installOnCurrentCenter() }
+            }
+        }
+    }
+
+    /// Message ids already recorded as opened in this process. One tap reaches both the
+    /// tap proxy and the app's own `notificationOpened(from:)` call: count it once.
+    nonisolated(unsafe) private static var openedMessageIds = Set<String>()
+
+    /// Forgets the opened message ids. For tests.
+    static func resetOpenedMessageIds() {
+        lock.withLock { openedMessageIds.removeAll() }
+    }
+
     /// Events handled before `configure` completed. A tap that starts the app reaches the
     /// notification delegate before the SDK is ready, so the event waits here.
     nonisolated(unsafe) private static var eventsBeforeConfigure = MessageEventQueue()
@@ -480,11 +508,15 @@ public final class PushFire: Sendable {
             occurredAt: Date(),
             origin: .app
         )
-        let configured = lock.withLock { () -> PushFire? in
-            if let instance = Self.instance { return instance }
+        let (configured, isDuplicate) = lock.withLock { () -> (PushFire?, Bool) in
+            if type == .opened, !openedMessageIds.insert(messageId).inserted {
+                return (nil, true)
+            }
+            if let instance = Self.instance { return (instance, false) }
             eventsBeforeConfigure.append(event)
-            return nil
+            return (nil, false)
         }
+        guard !isDuplicate else { return true }
         if let configured {
             Task { await configured.core.recordMessageEvents([event]) }
         }

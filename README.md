@@ -154,7 +154,7 @@ retry.
 
 ## Configuration
 
-`PushFireConfiguration` has eight properties. Only `apiKey` is required.
+`PushFireConfiguration` has nine properties. Only `apiKey` is required.
 
 | Property | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -165,6 +165,7 @@ retry.
 | `requestNotificationPermission` | `Bool` | `true` | Request the notification permission during `configure`. |
 | `registerWithoutPrompt` | `Bool` | `false` | See below. |
 | `userDefaultsSuiteName` | `String?` | `nil` | `UserDefaults` suite for SDK state. Pass an app-group suite to share state with a Notification Service Extension. |
+| `trackNotificationOpens` | `Bool` | `true` | Record an `opened` receipt for every notification tap without app code. See [Notification taps](#notification-taps). |
 | `appGroup` | `String?` | `nil` | The App Group shared with your Notification Service Extension. The SDK writes the API key, the base URL and the device id there for delivery receipts. See [Push receipts](#push-receipts). |
 
 **`registerWithoutPrompt`** only has an effect when `requestNotificationPermission` is
@@ -338,8 +339,9 @@ let opened = try await PushFire.shared.openNotificationSettings()
 
 #### Notification taps
 
-Call `PushFire.notificationOpened(from:)` from your notification center delegate. It sends the
-`opened` receipt and returns the push link and the data:
+The SDK records the `opened` receipt for notification taps by itself (see the rules below).
+To get the push link, call `PushFire.notificationOpened(from:)` from your notification center
+delegate. It returns the link and the data:
 
 ```swift
 func userNotificationCenter(
@@ -365,6 +367,29 @@ func userNotificationCenter(
   - `messageId`: the PushFire message id (`pf_mid`). Nil for a push that PushFire did not send.
 - The SDK does not open the link. Your app routes it.
 - `PushFire.notificationOpened(userInfo:)` does the same from the payload.
+
+Which taps the SDK records:
+
+- **Automatic.** By default, `configure` puts a small proxy in front of your app's
+  `UNUserNotificationCenterDelegate`. The proxy records the tap, then passes every call to your
+  delegate unchanged. It records:
+  - every tap (the default action and custom actions) that iOS delivers after `configure`
+    starts, with or without a delegate of your own;
+  - taps after your app sets a new delegate: the SDK puts the proxy back in front of it on the
+    next main run loop turn;
+  - a tap that starts the app, when `configure` starts on the main thread during launch (in
+    `application(_:didFinishLaunchingWithOptions:)` or the `App` initializer), before iOS
+    delivers the tap.
+
+  It does not record the dismiss action, a tap that iOS delivers before `configure` starts,
+  or any tap when `trackNotificationOpens` is false.
+- **No double count.** The SDK counts each PushFire message as opened one time per process. Calling
+  `notificationOpened(from:)` for a tap that the proxy already recorded only returns the link.
+- `UNUserNotificationCenter.current().delegate` returns the proxy, not your object. Code that
+  casts it to your class must keep its own reference instead. To keep the delegate untouched,
+  pass `trackNotificationOpens: false` and call `notificationOpened(from:)` for every tap.
+- If another library also replaces the delegate on every change, the SDK stops after 20
+  replacements and logs a warning.
 
 `openNotificationSettings()` cannot itself throw — it has no `throws` in its own signature —
 but calling it still reads `try await PushFire.shared.openNotificationSettings()` because the
@@ -586,7 +611,7 @@ The SDK keeps the device registered without app code:
 PushFire counts each push as **delivered** and **opened** when the project has push analytics
 on. The SDK sends the receipts to `track-message-events`.
 
-- **Opened.** `PushFire.notificationOpened(from:)` records it (see
+- **Opened.** The SDK records it for each tap, with no app code (see
   [Notification taps](#notification-taps)).
 - **Delivered.** iOS runs no app code when a push arrives, so the receipt comes from a
   Notification Service Extension. PushFire sends every push with `mutable-content: 1`, so iOS
@@ -632,16 +657,17 @@ final class NotificationService: UNNotificationServiceExtension {
         _ request: UNNotificationRequest,
         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
     ) {
-        Task {
-            await PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app")
+        PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app") {
             contentHandler(request.content)  // or your changed content
         }
     }
 }
 ```
 
-`reportDelivery` never throws and returns within about 3 seconds (`timeout`), also when the
-network is down. A failed report stays in the App Group, and the app sends it later. Without an
+`reportDelivery` returns at once and calls the closure after the report, within about 3 seconds
+(`timeout`), also when the network is down. Use this callback form in `didReceive`: in Swift 6 a
+`Task` there cannot capture the request and the content handler. An `async` form exists for
+code that is already async. A failed report stays in the App Group, and the app sends it later. Without an
 App Group, pass `apiKey:` (subclass: override `apiKey`).
 
 ## Optimal delivery

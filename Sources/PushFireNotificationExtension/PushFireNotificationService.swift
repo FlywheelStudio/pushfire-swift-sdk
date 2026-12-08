@@ -17,13 +17,16 @@ import UserNotifications
 ///         _ request: UNNotificationRequest,
 ///         withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
 ///     ) {
-///         Task {
-///             await PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app")
+///         PushFireDelivery.reportDelivery(of: request, appGroup: "group.com.example.app") {
 ///             contentHandler(request.content)  // or your changed content
 ///         }
 ///     }
 /// }
 /// ```
+///
+/// Use the callback form from `didReceive`. In Swift 6 a `Task` there cannot capture the
+/// request and the content handler, because they are not `Sendable`. The `async` form is
+/// for code that is already async.
 ///
 /// Without an extension of your own, subclass `PushFireNotificationService` instead.
 public enum PushFireDelivery {
@@ -62,6 +65,57 @@ public enum PushFireDelivery {
             timeout: timeout,
             transport: URLSessionDeliveryTransport()
         )
+    }
+
+    /// Reports `delivered` for a PushFire push, then calls `completion` one time.
+    ///
+    /// Returns at once. `completion` runs after the report, within about `timeout` seconds,
+    /// also when the push is not from PushFire, when there is no API key, or when the
+    /// network is down. Call the content handler in it.
+    ///
+    /// Same parameters as the `async` form.
+    public static func reportDelivery(
+        of request: UNNotificationRequest,
+        appGroup: String?,
+        apiKey: String? = nil,
+        baseURL: URL? = nil,
+        timeout: TimeInterval = defaultTimeout,
+        completion: @escaping () -> Void
+    ) {
+        report(
+            messageId: PushPayload.messageId(from: request.content.userInfo),
+            storage: appGroup.flatMap { ExtensionSharedStorage(appGroup: $0) },
+            apiKey: apiKey,
+            baseURL: baseURL,
+            timeout: timeout,
+            transport: URLSessionDeliveryTransport(),
+            session: .shared,
+            completion: completion
+        )
+    }
+
+    /// The testable core of the callback form.
+    static func report(
+        messageId: String?,
+        storage: ExtensionSharedStorage?,
+        apiKey: String?,
+        baseURL: URL?,
+        timeout: TimeInterval,
+        transport: any DeliveryTransport,
+        session: DeliverySession,
+        completion: @escaping () -> Void
+    ) {
+        let done = OneTimeCompletion(completion)
+        guard let messageId else {
+            done.call()
+            return
+        }
+        Task {
+            await report(
+                messageId: messageId, storage: storage, apiKey: apiKey, baseURL: baseURL,
+                timeout: timeout, transport: transport, session: session)
+            done.call()
+        }
     }
 
     /// The testable core of `reportDelivery`.
@@ -256,5 +310,23 @@ private final class PendingDelivery: @unchecked Sendable {
         if let (handler, content) = pending {
             handler(content)
         }
+    }
+}
+
+/// Holds a completion that is not `Sendable` and calls it one time only.
+private final class OneTimeCompletion: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completion: (() -> Void)?
+
+    init(_ completion: @escaping () -> Void) {
+        self.completion = completion
+    }
+
+    func call() {
+        let pending = lock.withLock { () -> (() -> Void)? in
+            defer { completion = nil }
+            return completion
+        }
+        pending?()
     }
 }

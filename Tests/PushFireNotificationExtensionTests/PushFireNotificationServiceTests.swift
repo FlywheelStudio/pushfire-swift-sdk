@@ -8,7 +8,7 @@ import UserNotifications
 // MARK: - Fakes
 
 /// Records requests and gives one scripted result.
-private final class FakeDeliveryTransport: DeliveryTransport, @unchecked Sendable {
+final class FakeDeliveryTransport: DeliveryTransport, @unchecked Sendable {
     enum Behavior {
         case status(Int, String)
         case offline
