@@ -30,6 +30,9 @@ struct ContentView: View {
 
     @State private var log: [String] = []
 
+    /// The last push link the person tapped, from `PushFire.notificationOpened(from:)`.
+    @State private var lastLink: URL?
+
     var body: some View {
         NavigationStack {
             Form {
@@ -37,12 +40,23 @@ struct ContentView: View {
                 deviceSection
                 subscriberSection
                 tagSection
+                pushSection
                 workflowSection
                 resetSection
                 logSection
             }
             .navigationTitle("PushFire")
             .task { await configure() }
+            .onReceive(NotificationCenter.default.publisher(for: .pushLinkOpened)) {
+                guard let link = $0.object as? URL else { return }
+                lastLink = link
+                append("push link opened: \(link.absoluteString)")
+            }
+            // A custom-scheme link (`pushfireexample://...`) opened from elsewhere.
+            .onOpenURL { url in
+                lastLink = url
+                append("opened URL: \(url.absoluteString)")
+            }
         }
     }
 
@@ -208,6 +222,24 @@ struct ContentView: View {
                         ]))
                 }
             }
+            Button("Add by key plan=pro") {
+                run("addTag(key:)") {
+                    try await PushFire.shared.addTag(key: "plan", value: "pro")
+                    return nil
+                }
+            }
+            Button("Update by key plan=team") {
+                run("updateTag(key:)") {
+                    try await PushFire.shared.updateTag(key: "plan", value: "team")
+                    return nil
+                }
+            }
+            Button("Remove by key plan") {
+                run("removeTag(key:)") {
+                    try await PushFire.shared.removeTag(key: "plan")
+                    return nil
+                }
+            }
             Button("Remove three at once") {
                 run("removeTags") {
                     describe(try await PushFire.shared.removeTags(["plan", "region", "beta"]))
@@ -299,6 +331,19 @@ struct ContentView: View {
         return "\(token.prefix(10))...\(token.suffix(10))"
     }
 
+    private var pushSection: some View {
+        Section("Push taps") {
+            LabeledContent("Last link", value: lastLink?.absoluteString ?? "none")
+            Text(
+                "Send a test push with a link from the console, or run "
+                    + "`xcrun simctl push booted app.pushfire.example Example/test-push.apns` "
+                    + "on a simulator, then tap the notification."
+            )
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+        }
+    }
+
     private func describe(_ result: BulkTagResult) -> String {
         result.isCompleteSuccess
             ? "\(result.succeeded.count) succeeded"
@@ -316,7 +361,10 @@ struct ContentView: View {
             try await PushFire.configure(
                 PushFireConfiguration(
                     apiKey: ProcessInfo.processInfo.environment["PUSHFIRE_API_KEY"] ?? "",
-                    enableLogging: true
+                    enableLogging: true,
+                    // Shared with the notification service extension, which reports
+                    // `delivered`.
+                    appGroup: "group.app.pushfire.example"
                 )
             )
         } catch {

@@ -395,6 +395,58 @@ public final class PushFire: Sendable {
         try await core.reset()
     }
 
+    // MARK: - Notification taps
+
+    /// Handles a tap on a notification: reports `opened` to PushFire and returns the push
+    /// link and the data.
+    ///
+    /// Call it from your `UNUserNotificationCenterDelegate`. The SDK does not take the
+    /// delegate and does not open the link: your app decides what to do.
+    ///
+    /// ```swift
+    /// func userNotificationCenter(
+    ///     _ center: UNUserNotificationCenter,
+    ///     didReceive response: UNNotificationResponse
+    /// ) async {
+    ///     guard let opened = PushFire.notificationOpened(from: response) else { return }
+    ///     if let link = opened.link {
+    ///         await UIApplication.shared.open(link)  // or route inside your app
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Static, and safe to call before `configure` completes: a tap that starts the app
+    /// reaches the delegate first. The `opened` receipt waits and goes out when the SDK is
+    /// ready. It returns at once and never throws. The receipt is sent only for a push that
+    /// PushFire sent (it carries `pf_mid`), and only when the project has push analytics on.
+    ///
+    /// - Returns: Nil for the dismiss action (`UNNotificationDismissActionIdentifier`).
+    ///   Otherwise the link and the data, also for a notification PushFire did not send
+    ///   (`messageId` is then nil).
+    public static func notificationOpened(
+        from response: UNNotificationResponse
+    ) -> PushFireNotificationOpened? {
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else {
+            return nil
+        }
+        return notificationOpened(userInfo: response.notification.request.content.userInfo)
+    }
+
+    /// Handles a tap from the notification's `userInfo`. Use it when your code has the
+    /// payload and not the `UNNotificationResponse`. Same behavior as
+    /// `notificationOpened(from:)`.
+    @discardableResult
+    public static func notificationOpened(
+        userInfo: [AnyHashable: Any]
+    ) -> PushFireNotificationOpened {
+        recordMessageEvent(.opened, userInfo: userInfo)
+        return PushFireNotificationOpened(
+            link: PushPayload.link(from: userInfo),
+            data: userInfo,
+            messageId: PushPayload.messageId(from: userInfo)
+        )
+    }
+
     // MARK: - Push receipts
 
     /// Events handled before `configure` completed. A tap that starts the app reaches the

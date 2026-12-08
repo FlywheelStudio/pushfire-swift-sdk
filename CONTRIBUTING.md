@@ -17,7 +17,7 @@ The project is formatted with `swift-format`, configured in `.swift-format` (100
 lines, 4-space indentation). Before committing:
 
 ```bash
-xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample
+xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample Example/NotificationService
 ```
 
 A clean run produces no output. Fix any reported violations before opening a pull request.

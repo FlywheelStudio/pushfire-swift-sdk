@@ -201,6 +201,50 @@ private func paths(_ transport: FakeTransport) async -> [String] {
         #expect(await services.subscribers.subscriberId() == nil)
     }
 
+    // Backend decision 052 (PR #263): with identity verification on, a public-key logout of
+    // an identified subscriber without a hash answers 401. The SDK keeps the adopted
+    // device, stays anonymous, saves nothing, and sends the logout once.
+    @Test func anIdentity401OnTheDetachKeepsTheDeviceAndStaysAnonymous() async throws {
+        let transport = FakeTransport(
+            responses: [
+                tokenExists, registered("dev_other", "sub_identified"),
+                .failure(
+                    401,
+                    #"{"error":"x","errors":[{"code":"identity_verification_required","message":"x"}]}"#
+                ),
+            ])
+        let store = tokenChangedStore()
+        let secureStore = FakeSecureStore()
+        let lifecycle = FakeLifecycleObserver()
+        let core = PushFireCore(
+            config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
+            transport: transport,
+            store: store,
+            secureStore: secureStore,
+            deviceInfo: FakeDeviceInfoProvider(),
+            permissions: FakePermissionProvider(status: .authorized),
+            tokens: FakeTokenProvider(),
+            lifecycle: lifecycle,
+            authProvider: nil,
+            apnsPollInterval: .milliseconds(1),
+            apnsPollAttempts: 2
+        )
+
+        await core.start()
+        // A foreground must not send the logout again.
+        lifecycle.emitDidBecomeActive()
+        try await Task.sleep(nanoseconds: 100_000_000)
+
+        #expect(
+            await paths(transport) == ["update-device", "register-device", "logout-subscriber"])
+        #expect(await core.deviceId() == "dev_other")
+        #expect(store.string(forKey: StorageKey.fcmToken) == "fcm-token")
+        #expect(await core.subscriberId() == nil)
+        #expect(await core.currentSubscriber() == nil)
+        #expect(secureStore.string(forKey: SecureStorageKey.pendingLogout) == nil)
+        await core.shutdown()
+    }
+
     @Test func aDetachThatFailsOnTheNetworkIsSavedForARetry() async throws {
         let transport = FakeTransport(response: .failure(503, #"{"error":"unavailable"}"#))
         let secureStore = FakeSecureStore()

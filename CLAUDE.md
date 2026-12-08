@@ -8,7 +8,7 @@ and manages the subscriber session and tags. No backend of its own.
 
 See `CONTRIBUTING.md`. In short:
 
-- Lint: `xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample`
+- Lint: `xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample Example/NotificationService`
 - Build: `xcodebuild build -scheme PushFire -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
 - Test: `xcodebuild test -scheme PushFire-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
   (count the `Test run with N tests` lines, one per bundle; never use `-only-testing`)

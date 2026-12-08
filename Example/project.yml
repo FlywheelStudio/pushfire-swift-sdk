@@ -18,9 +18,14 @@ targets:
         UILaunchScreen: {}
         UIBackgroundModes:
           - remote-notification
+        CFBundleURLTypes:
+          - CFBundleURLName: app.pushfire.example
+            CFBundleURLSchemes:
+              - pushfireexample
     dependencies:
       - package: PushFire
         product: PushFire
+      - target: PushFireExampleNotificationService
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.pushfire.example
@@ -30,3 +35,31 @@ targets:
       path: PushFireExample/PushFireExample.entitlements
       properties:
         aps-environment: development
+        com.apple.security.application-groups:
+          - group.app.pushfire.example
+  PushFireExampleNotificationService:
+    type: app-extension
+    platform: iOS
+    sources:
+      - NotificationService
+    info:
+      path: NotificationService/Info.plist
+      properties:
+        CFBundleDisplayName: PushFireExampleNotificationService
+        PushFireAppGroup: group.app.pushfire.example
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.usernotifications.service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).NotificationService
+    dependencies:
+      - package: PushFire
+        product: PushFireNotificationExtension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pushfire.example.NotificationService
+        SWIFT_VERSION: "6.0"
+        TARGETED_DEVICE_FAMILY: "1"
+    entitlements:
+      path: NotificationService/NotificationService.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.app.pushfire.example
