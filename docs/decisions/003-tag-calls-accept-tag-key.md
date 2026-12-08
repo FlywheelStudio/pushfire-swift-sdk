@@ -1,6 +1,6 @@
 # 003 - Tag calls accept a tag key
 
-Status: Accepted (Erik, 2026-12-06). Applies to every PushFire SDK. Not built in this SDK yet.
+Status: Accepted (Erik, 2026-12-06). Applies to every PushFire SDK. Built in this SDK in 0.5.0.
 
 ## Context
 
@@ -15,12 +15,18 @@ Every SDK accepts a `tagKey` in its tag calls.
 
 ## Status in this SDK
 
-Version 0.4.0 does not do this yet. `addTag(_:value:)`, `updateTag(_:value:)`, `removeTag(_:)`
-and the bulk calls take a tag id, and `TagService` sends only `tagId`. Adding tag-key calls is in
-the backlog in [STATE.md](../STATE.md). The method names are open. The Android beta uses
-`addTagByKey`, `updateTagByKey` and `removeTagByKey`.
+Built in 0.5.0 (issue #18): `addTag(key:value:)`, `updateTag(key:value:)` and `removeTag(key:)`.
+The names use a Swift argument label instead of the Android `addTagByKey` style. `TagService`
+sends exactly one of `tagId` and `tagKey`. A key must be 1 to 64 characters (the API limit);
+the SDK refuses another length before any request.
+
+The key calls return nothing. The tag endpoints reply with a message only, no tag id, and the
+public `SubscriberTag.tagId` is a non-optional `String`, so the SDK cannot fill a
+`SubscriberTag` for a key call. The tag-id calls keep their `SubscriberTag` result.
+
+The bulk calls (`addTags`, `updateTags`, `removeTags`) stay tag-id only.
 
 ## Consequences
 
 - Apps on 0.4.0 must pass the tag id.
-- When the tag-key calls ship, they are additive: the tag-id calls stay.
+- The tag-key calls are additive: the tag-id calls stay, source-compatible.

@@ -80,8 +80,9 @@ private func makeHarness(
         secureStore: secureStore,
         logger: logger
     )
-    await devices.setRegisteredSubscriberObserver { id in
-        _ = await subscribers.handleRegisteredSubscriber(id)
+    await devices.setSessionGeneration { await subscribers.currentGeneration() }
+    await devices.setRegisteredSubscriberObserver { id, generation in
+        _ = await subscribers.handleRegisteredSubscriber(id, requestGeneration: generation)
     }
     return Harness(
         transport: transport,

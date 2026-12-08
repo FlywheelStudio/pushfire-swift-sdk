@@ -1,4 +1,6 @@
 import Foundation
+import PushFireAnalyticsCore
+import UserNotifications
 
 /// The PushFire SDK.
 ///
@@ -10,7 +12,7 @@ import Foundation
 /// ```
 public final class PushFire: Sendable {
     /// This SDK's version, matching the released git tag.
-    public static let sdkVersion = "0.4.0"
+    public static let sdkVersion = "0.5.0"
 
     private let core: PushFireCore
 
@@ -47,6 +49,9 @@ public final class PushFire: Sendable {
         pushTokenProvider: (any PushTokenProvider)? = nil
     ) async throws {
         try configuration.validate()
+        if configuration.trackNotificationOpens {
+            installNotificationOpenTracking()
+        }
 
         let task = lock.withLock { () -> Task<PushFire, any Error> in
             if let existing = Self.configureTask {
@@ -60,7 +65,7 @@ public final class PushFire: Sendable {
                 )
                 await core.start()
                 let pushFire = PushFire(core: core)
-                lock.withLock { Self.instance = pushFire }
+                await install(pushFire)
                 return pushFire
             }
             Self.configureTask = newTask
@@ -97,6 +102,7 @@ public final class PushFire: Sendable {
             let existing = Self.configureTask
             Self.configureTask = nil
             Self.instance = nil
+            Self.openedMessageIds.removeAll()
             return existing
         }
 
@@ -118,7 +124,7 @@ public final class PushFire: Sendable {
             let newTask = Task<PushFire, any Error> {
                 await core.start()
                 let pushFire = PushFire(core: core)
-                lock.withLock { Self.instance = pushFire }
+                await install(pushFire)
                 return pushFire
             }
             Self.configureTask = newTask
@@ -251,6 +257,28 @@ public final class PushFire: Sendable {
         try await core.removeTag(tagId)
     }
 
+    /// Adds a tag to the logged-in subscriber, naming the tag by its key instead of its id.
+    ///
+    /// A tag key is the readable name you gave the tag in the console, unique per project,
+    /// for example `plan`. You do not need to look up the tag's id first.
+    ///
+    /// - Throws: `PushFireError.tag` when no subscriber is logged in.
+    ///   `PushFireError.configuration` when `key` is empty or longer than 64 characters.
+    ///   `PushFireError.api` when the API refuses the call, for example for an unknown key.
+    public func addTag(key: String, value: String) async throws {
+        try await core.addTag(key: key, value: value)
+    }
+
+    /// Changes the value of a tag on the logged-in subscriber, naming the tag by its key.
+    public func updateTag(key: String, value: String) async throws {
+        try await core.updateTag(key: key, value: value)
+    }
+
+    /// Removes a tag from the logged-in subscriber, naming the tag by its key.
+    public func removeTag(key: String) async throws {
+        try await core.removeTag(key: key)
+    }
+
     /// Adds several tags in order, reporting successes and failures separately.
     @discardableResult
     public func addTags(_ tags: [(String, String)]) async throws -> BulkTagResult {
@@ -369,5 +397,129 @@ public final class PushFire: Sendable {
     /// Logs out and clears all local SDK state.
     public func reset() async throws {
         try await core.reset()
+    }
+
+    // MARK: - Notification taps
+
+    /// Handles a tap on a notification: reports `opened` to PushFire and returns the push
+    /// link and the data.
+    ///
+    /// Call it from your `UNUserNotificationCenterDelegate` to get the link. The SDK does
+    /// not open the link: your app decides what to do. With
+    /// `PushFireConfiguration.trackNotificationOpens` on (the default), the SDK already
+    /// records the `opened` receipt for the tap; this call then does not count it again.
+    ///
+    /// ```swift
+    /// func userNotificationCenter(
+    ///     _ center: UNUserNotificationCenter,
+    ///     didReceive response: UNNotificationResponse
+    /// ) async {
+    ///     guard let opened = PushFire.notificationOpened(from: response) else { return }
+    ///     if let link = opened.link {
+    ///         await UIApplication.shared.open(link)  // or route inside your app
+    ///     }
+    /// }
+    /// ```
+    ///
+    /// Static, and safe to call before `configure` completes: a tap that starts the app
+    /// reaches the delegate first. The `opened` receipt waits and goes out when the SDK is
+    /// ready. It returns at once and never throws. The receipt is sent only for a push that
+    /// PushFire sent (it carries `pf_mid`), and only when the project has push analytics on.
+    ///
+    /// - Returns: Nil for the dismiss action (`UNNotificationDismissActionIdentifier`).
+    ///   Otherwise the link and the data, also for a notification PushFire did not send
+    ///   (`messageId` is then nil).
+    public static func notificationOpened(
+        from response: UNNotificationResponse
+    ) -> PushFireNotificationOpened? {
+        guard response.actionIdentifier != UNNotificationDismissActionIdentifier else {
+            return nil
+        }
+        return notificationOpened(userInfo: response.notification.request.content.userInfo)
+    }
+
+    /// Handles a tap from the notification's `userInfo`. Use it when your code has the
+    /// payload and not the `UNNotificationResponse`. Same behavior as
+    /// `notificationOpened(from:)`.
+    @discardableResult
+    public static func notificationOpened(
+        userInfo: [AnyHashable: Any]
+    ) -> PushFireNotificationOpened {
+        recordMessageEvent(.opened, userInfo: userInfo)
+        return PushFireNotificationOpened(
+            link: PushPayload.link(from: userInfo),
+            data: userInfo,
+            messageId: PushPayload.messageId(from: userInfo)
+        )
+    }
+
+    // MARK: - Push receipts
+
+    /// Puts the tap proxy in front of the app's notification delegate. On the main thread
+    /// it runs before `configure` reaches its first `await`, so a tap that starts the app
+    /// finds the proxy when `configure` runs during launch.
+    private static func installNotificationOpenTracking() {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { NotificationOpenTracker.installOnCurrentCenter() }
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { NotificationOpenTracker.installOnCurrentCenter() }
+            }
+        }
+    }
+
+    /// Message ids already recorded as opened in this process. One tap reaches both the
+    /// tap proxy and the app's own `notificationOpened(from:)` call: count it once.
+    nonisolated(unsafe) private static var openedMessageIds = Set<String>()
+
+    /// Forgets the opened message ids. For tests.
+    static func resetOpenedMessageIds() {
+        lock.withLock { openedMessageIds.removeAll() }
+    }
+
+    /// Events handled before `configure` completed. A tap that starts the app reaches the
+    /// notification delegate before the SDK is ready, so the event waits here.
+    nonisolated(unsafe) private static var eventsBeforeConfigure = MessageEventQueue()
+
+    /// Makes the instance available and records the events that waited for it.
+    private static func install(_ pushFire: PushFire) async {
+        let waiting = lock.withLock { () -> [MessageEvent] in
+            Self.instance = pushFire
+            let waiting = eventsBeforeConfigure.events
+            eventsBeforeConfigure.removeAll()
+            return waiting
+        }
+        if !waiting.isEmpty {
+            await pushFire.core.recordMessageEvents(waiting)
+        }
+    }
+
+    /// Queues a push receipt for a PushFire payload and returns at once. Returns false for
+    /// a payload without a PushFire message id (`pf_mid`).
+    @discardableResult
+    static func recordMessageEvent(
+        _ type: MessageEvent.Kind,
+        userInfo: [AnyHashable: Any]
+    ) -> Bool {
+        guard let messageId = PushPayload.messageId(from: userInfo) else { return false }
+        let event = MessageEvent(
+            messageId: messageId,
+            type: type,
+            occurredAt: Date(),
+            origin: .app
+        )
+        let (configured, isDuplicate) = lock.withLock { () -> (PushFire?, Bool) in
+            if type == .opened, !openedMessageIds.insert(messageId).inserted {
+                return (nil, true)
+            }
+            if let instance = Self.instance { return (instance, false) }
+            eventsBeforeConfigure.append(event)
+            return (nil, false)
+        }
+        guard !isDuplicate else { return true }
+        if let configured {
+            Task { await configured.core.recordMessageEvents([event]) }
+        }
+        return true
     }
 }

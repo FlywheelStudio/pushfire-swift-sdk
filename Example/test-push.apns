@@ -1,0 +1,9 @@
+{
+  "Simulator Target Bundle": "app.pushfire.example",
+  "aps": {
+    "alert": { "title": "PushFire test", "body": "Tap to open the link" },
+    "mutable-content": 1
+  },
+  "link": "pushfireexample://workout/42",
+  "pf_mid": "pfm_b_00000000-0000-4000-8000-000000000000"
+}

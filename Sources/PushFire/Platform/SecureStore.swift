@@ -15,6 +15,16 @@ enum SecureStorageKey {
     /// The identity hash and the external id it was issued for, as JSON. See
     /// `IdentityCredential`.
     static let identity = "pushfire_identity"
+    /// A logout the server has not confirmed, as JSON. See `PendingLogout`. It holds the
+    /// identity hash, so it lives here and not in `UserDefaults` (decision 002).
+    static let pendingLogout = "pushfire_pending_logout"
+}
+
+/// A logout-subscriber call that failed and that the SDK sends again later.
+struct PendingLogout: Codable, Sendable, Equatable {
+    let deviceId: String
+    let subscriberId: String
+    let hash: String?
 }
 
 /// An identity hash and the external id it belongs to.

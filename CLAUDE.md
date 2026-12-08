@@ -8,7 +8,7 @@ and manages the subscriber session and tags. No backend of its own.
 
 See `CONTRIBUTING.md`. In short:
 
-- Lint: `xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample`
+- Lint: `xcrun swift-format lint --recursive --strict Sources Tests Example/PushFireExample Example/NotificationService`
 - Build: `xcodebuild build -scheme PushFire -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
 - Test: `xcodebuild test -scheme PushFire-Package -destination 'platform=iOS Simulator,name=iPhone 17 Pro'`
   (count the `Test run with N tests` lines, one per bundle; never use `-only-testing`)
@@ -20,7 +20,9 @@ See `CONTRIBUTING.md`. In short:
   (HTTP client, error parsing), `Services/` (device, subscriber, tag, workflow), `Models/`,
   `Platform/` (store, permission, token, lifecycle; `Live/` implementations)
 - `Sources/PushFireFirebaseAuth/`, `Sources/PushFireSupabaseAuth/` - optional auth providers
-- `Tests/` - Swift Testing suites with fakes (no network)
+- `Sources/PushFireAnalyticsCore/` - internal target (`package` access): push payload, message events, queue, App Group storage
+- `Sources/PushFireNotificationExtension/` - product for a Notification Service Extension: delivery receipts, no Firebase
+- `Tests/` - Swift Testing suites with fakes (no network); four bundles, including `PushFireNotificationExtensionTests`
 - `Example/` - sample app (XcodeGen)
 
 ## Conventions

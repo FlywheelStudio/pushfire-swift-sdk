@@ -12,10 +12,38 @@ actor TagService {
         self.logger = logger
     }
 
+    /// How a call names the tag: by its id (UUID) or by its key (decision 003).
+    enum TagReference: Sendable, Equatable {
+        case id(String)
+        case key(String)
+
+        var label: String {
+            switch self {
+            case .id(let id): return id
+            case .key(let key): return "key \(key)"
+            }
+        }
+    }
+
+    /// Exactly one of `tagId` and `tagKey` is set; the other is left out of the JSON.
     private struct TagBody: Encodable {
-        let tagId: String
+        let tagId: String?
+        let tagKey: String?
         let subscriberId: String
         let value: String?
+
+        init(_ tag: TagReference, subscriberId: String, value: String?) {
+            switch tag {
+            case .id(let id):
+                tagId = id
+                tagKey = nil
+            case .key(let key):
+                tagId = nil
+                tagKey = key
+            }
+            self.subscriberId = subscriberId
+            self.value = value
+        }
     }
 
     // MARK: - Single
@@ -32,6 +60,21 @@ actor TagService {
 
     func removeTag(_ tagId: String) async throws {
         _ = try await write(.removeSubscriberTag, tagId: tagId, value: nil)
+    }
+
+    // MARK: - Single, by tag key
+
+    /// The API's tag calls return no tag id, so the key calls return nothing.
+    func addTag(key: String, value: String) async throws {
+        try await send(.addSubscriberTag, tag: .key(key), value: value)
+    }
+
+    func updateTag(key: String, value: String) async throws {
+        try await send(.updateSubscriberTag, tag: .key(key), value: value)
+    }
+
+    func removeTag(key: String) async throws {
+        try await send(.removeSubscriberTag, tag: .key(key), value: nil)
     }
 
     // MARK: - Bulk
@@ -83,19 +126,32 @@ actor TagService {
         tagId: String,
         value: String?
     ) async throws -> SubscriberTag {
+        let subscriberId = try await send(endpoint, tag: .id(tagId), value: value)
+        return SubscriberTag(tagId: tagId, subscriberId: subscriberId, value: value ?? "")
+    }
+
+    /// Sends one tag call for the logged-in subscriber. Returns the subscriber id.
+    @discardableResult
+    private func send(
+        _ endpoint: Endpoint,
+        tag: TagReference,
+        value: String?
+    ) async throws -> String {
         guard let subscriberId = await subscriberService.subscriberId() else {
             throw PushFireError.tag("No subscriber is logged in")
         }
+        if case .key(let key) = tag, key.isEmpty || key.count > 64 {
+            throw PushFireError.configuration("A tag key must be 1 to 64 characters")
+        }
 
-        logger.info("\(endpoint.rawValue): \(tagId)")
+        logger.info("\(endpoint.rawValue): \(tag.label)")
 
         try await apiClient.send(
             endpoint,
-            body: TagBody(tagId: tagId, subscriberId: subscriberId, value: value),
+            body: TagBody(tag, subscriberId: subscriberId, value: value),
             identityHash: await subscriberService.identityHashForCurrentSubscriber()
         )
-
-        return SubscriberTag(tagId: tagId, subscriberId: subscriberId, value: value ?? "")
+        return subscriberId
     }
 
     private func bulk(

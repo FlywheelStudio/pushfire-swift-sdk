@@ -123,7 +123,10 @@ private func registeredStore(at registeredAt: Date) -> FakeStore {
 }
 
 @Suite struct DeviceServiceSessionPingTests {
-    @Test func sendsTheFullDeviceBodyToUpdateDevice() async throws {
+    // Issue #16, case 4: the ping sent the full body with the stored token. If a
+    // token-refresh PATCH was in flight and the ping landed last, the server kept the old
+    // token. The ping now sends only the id and the time zone (PATCH is partial).
+    @Test func sendsOnlyTheIdAndTheTimeZoneToUpdateDevice() async throws {
         let transport = FakeTransport(response: .ok("{}"))
         let clock = TestClock(t0)
         let service = makeService(
@@ -135,17 +138,22 @@ private func registeredStore(at registeredAt: Date) -> FakeStore {
         #expect(recorded.count == 1)
         #expect(recorded[0].httpMethod == "PATCH")
         #expect(recorded[0].url?.lastPathComponent == "update-device")
-        let data = try await transport.requestData(at: 0)
+        let body = try JSONSerialization.jsonObject(with: try #require(recorded[0].httpBody))
+        let data = try #require((body as? [String: Any])?["data"] as? [String: Any])
+        #expect(Set(data.keys) == ["id", "timezone"])
         #expect(data["id"] as? String == "dev_1")
-        #expect(data["fcmToken"] as? String == "fcm-token")
-        #expect(data["os"] as? String == "ios")
-        #expect(data["osVersion"] as? String == "18.0")
-        #expect(data["appVersion"] as? String == "1.0.0")
-        #expect(data["manufacturer"] as? String == "Apple")
-        #expect(data["model"] as? String == "iPhone")
-        #expect(data["language"] as? String == "en_US")
-        #expect(data["pushNotificationEnabled"] as? Bool == true)
         #expect(data["timezone"] as? String == "Europe/Madrid")
+    }
+
+    @Test func pingNeedsNoStoredToken() async throws {
+        let transport = FakeTransport(response: .ok("{}"))
+        let store = registeredStore(at: t0 - 3600)
+        store.remove(forKey: StorageKey.fcmToken)
+        let service = makeService(transport: transport, store: store, clock: TestClock(t0))
+
+        await service.sendSessionPingIfDue()
+
+        #expect(await transport.recorded.count == 1)
     }
 
     @Test func throttlesToOncePerThirtyMinutes() async throws {

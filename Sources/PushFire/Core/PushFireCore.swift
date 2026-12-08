@@ -1,4 +1,5 @@
 import Foundation
+import PushFireAnalyticsCore
 
 /// Holds the SDK's services and state, and owns the background observers.
 actor PushFireCore {
@@ -8,6 +9,7 @@ actor PushFireCore {
     private let subscriberService: SubscriberService
     private let tagService: TagService
     private let workflowService: WorkflowService
+    private let messageAnalytics: MessageAnalyticsService
     private let broadcaster = EventBroadcaster()
     private let tokens: any PushTokenProvider
     private let lifecycle: any AppLifecycleObserver
@@ -34,6 +36,10 @@ actor PushFireCore {
         tokens: any PushTokenProvider,
         lifecycle: any AppLifecycleObserver,
         authProvider: (any AuthProvider)?,
+        // Nil turns the capabilities report off. Tests that do not exercise push analytics
+        // leave it nil, so their request counts stay exact.
+        hasNotificationExtension: Bool? = nil,
+        sharedStorage: ExtensionSharedStorage? = nil,
         // Deliberately the same constants `DeviceService` defaults to, not copies of the
         // numbers. Duplicating the literals here made this the value production actually
         // used while a test could only pin the other one, so the poll window could drift
@@ -75,6 +81,15 @@ actor PushFireCore {
             logger: logger
         )
         self.workflowService = WorkflowService(apiClient: apiClient, logger: logger)
+        self.messageAnalytics = MessageAnalyticsService(
+            apiClient: apiClient,
+            config: config,
+            store: store,
+            sharedStorage: sharedStorage,
+            hasNotificationExtension: hasNotificationExtension,
+            deviceId: { [deviceService] in await deviceService.deviceId() },
+            logger: logger
+        )
     }
 
     /// Builds a core wired to the live platform implementations.
@@ -95,7 +110,11 @@ actor PushFireCore {
             permissions: UserNotificationsPermissionProvider(),
             tokens: pushTokenProvider ?? FirebasePushTokenProvider(),
             lifecycle: NotificationCenterLifecycleObserver(),
-            authProvider: authProvider
+            authProvider: authProvider,
+            hasNotificationExtension: NotificationExtensionDetector.hasNotificationServiceExtension(
+                plugInsURL: Bundle.main.builtInPlugInsURL
+            ),
+            sharedStorage: config.appGroup.flatMap { ExtensionSharedStorage(appGroup: $0) }
         )
     }
 
@@ -104,6 +123,9 @@ actor PushFireCore {
     /// Registers the device and starts the background observers.
     func start() async {
         await observeRegisteredSubscriber()
+        // Before registration, so the notification extension has the API key also when
+        // registration fails.
+        await messageAnalytics.syncSharedConfig()
         await autoRegisterDevice()
         observeTokenRefresh()
         observeForeground()
@@ -112,8 +134,17 @@ actor PushFireCore {
         // before the foreground observer is listening. Off the critical path, so a slow
         // ping never holds up configure; shutdown() cancels it with the observers.
         observers.append(
-            Task { [deviceService] in
+            Task { [deviceService, subscriberService] in
+                // A logout that failed in an earlier session (issue #16, case 2).
+                await subscriberService.retryPendingLogout()
                 await deviceService.sendSessionPingIfDue()
+            }
+        )
+        // Push receipts a previous launch could not send, and the capabilities report.
+        // A task of its own: a slow network must not delay `configure`.
+        observers.append(
+            Task { [messageAnalytics] in
+                await messageAnalytics.flush()
             }
         )
     }
@@ -134,13 +165,27 @@ actor PushFireCore {
     }
 
     /// Clears a cached subscriber that register-device says this device no longer
-    /// belongs to, and tells the app with `.subscriberLoggedOut`.
+    /// belongs to, and tells the app with `.subscriberLoggedOut`. A reply from before the
+    /// latest login or logout is ignored. When the server still links the device to the
+    /// subscriber of a failed logout, the logout is sent again.
     func observeRegisteredSubscriber() async {
         let subscriberService = self.subscriberService
         let broadcaster = self.broadcaster
-        await deviceService.setRegisteredSubscriberObserver { subscriberId in
-            if await subscriberService.handleRegisteredSubscriber(subscriberId) {
+        await deviceService.setSessionGeneration {
+            await subscriberService.currentGeneration()
+        }
+        await deviceService.setRegisteredSubscriberObserver { subscriberId, generation in
+            if await subscriberService.handleRegisteredSubscriber(
+                subscriberId, requestGeneration: generation)
+            {
                 await broadcaster.emit(.subscriberLoggedOut)
+            }
+            if let subscriberId,
+                await subscriberService.pendingLogoutSubscriberId() == subscriberId
+            {
+                // Not awaited: this runs inside a registration, and the retry waits for
+                // the session queue, which can wait for the registration.
+                Task { await subscriberService.retryPendingLogout() }
             }
         }
     }
@@ -155,6 +200,22 @@ actor PushFireCore {
             // Registration failing must not stop the SDK from working; the token-refresh
             // and foreground observers will retry.
             logger.warning("Device auto-registration failed", error)
+        }
+        await reconcileAdoptedDevice()
+    }
+
+    /// After a registration that adopted another device row (409 `device_token_exists`,
+    /// decision 005), logs the cached subscriber in again or detaches the device. Runs
+    /// after the registration, never inside it: login and logout wait for it.
+    private func reconcileAdoptedDevice() async {
+        guard let adopted = await deviceService.takeAdoptedDevice() else { return }
+        switch await subscriberService.reconcileAdoptedDevice(adopted) {
+        case .loggedIn(let subscriber):
+            await broadcaster.emit(.subscriberLoggedIn(subscriber))
+        case .loggedOut:
+            await broadcaster.emit(.subscriberLoggedOut)
+        case .unchanged, .detached, .notDetached:
+            break
         }
     }
 
@@ -184,9 +245,13 @@ actor PushFireCore {
                 await broadcaster.emit(.deviceRegistered(registered))
             }
             await broadcaster.emit(.pushTokenRefreshed(token))
+            // The device can be registered for the first time here. The capabilities
+            // report needs the device id.
+            await messageAnalytics.flush()
         } catch {
             logger.warning("Could not update the device with the new push token", error)
         }
+        await reconcileAdoptedDevice()
     }
 
     private func observeForeground() {
@@ -205,9 +270,18 @@ actor PushFireCore {
     /// device call went out in the last 30 minutes. The ping lives here, not in the
     /// public `syncNotificationPermission()`, so an app calling that method gets no
     /// extra request.
+    ///
+    /// A device with no stored id registers first: its first registration failed or had
+    /// no token (issue #16, case 3). Then a failed logout is sent again.
     private func handleForeground() async {
-        _ = await syncNotificationPermission()
+        if await deviceService.deviceId() == nil {
+            await autoRegisterDevice()
+        } else {
+            _ = await syncNotificationPermission()
+        }
+        await subscriberService.retryPendingLogout()
         await deviceService.sendSessionPingIfDue()
+        await messageAnalytics.flush()
     }
 
     private func observeAuth() {
@@ -344,6 +418,18 @@ actor PushFireCore {
         try await tagService.removeTag(tagId)
     }
 
+    func addTag(key: String, value: String) async throws {
+        try await tagService.addTag(key: key, value: value)
+    }
+
+    func updateTag(key: String, value: String) async throws {
+        try await tagService.updateTag(key: key, value: value)
+    }
+
+    func removeTag(key: String) async throws {
+        try await tagService.removeTag(key: key)
+    }
+
     func addTags(_ tags: [(String, String)]) async throws -> BulkTagResult {
         try await tagService.addTags(tags)
     }
@@ -382,6 +468,7 @@ actor PushFireCore {
             device = registered
             await broadcaster.emit(.deviceRegistered(registered))
         }
+        await reconcileAdoptedDevice()
         return result.granted
     }
 
@@ -444,11 +531,28 @@ actor PushFireCore {
                 logger.warning("Daily device re-registration failed", error)
             }
         }
+        await reconcileAdoptedDevice()
         return await deviceService.notificationStatus()
     }
 
     func openNotificationSettings() async -> Bool {
         await deviceService.openNotificationSettings()
+    }
+
+    // MARK: - Push analytics
+
+    /// Queues push receipts and sends the queue.
+    func recordMessageEvents(_ events: [MessageEvent]) async {
+        await messageAnalytics.record(events)
+    }
+
+    /// Sends the queued push receipts.
+    func flushMessageEvents() async {
+        await messageAnalytics.flush()
+    }
+
+    func pendingMessageEvents() async -> [MessageEvent] {
+        await messageAnalytics.pendingEvents
     }
 
     // MARK: - Reset
@@ -464,6 +568,7 @@ actor PushFireCore {
         // claims to clear all local state.
         await subscriberService.clearLocalData()
         await deviceService.clearDeviceData()
+        await messageAnalytics.clear()
         device = nil
         logger.info("SDK reset completed")
     }

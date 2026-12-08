@@ -320,6 +320,34 @@ extension PushFireFacadeTests {
             await PushFire.shutdown()
         }
 
+        @Test func tagKeyCallsReachEachEndpointWithTheKey() async throws {
+            await PushFire.shutdown()
+            let (sdk, transport) = try await install(
+                [.ok("{}"), .ok("{}"), .ok("{}")],
+                store: registeredStore([StorageKey.subscriberId: "sub_1"])
+            )
+
+            try await sdk.addTag(key: "plan", value: "pro")
+            try await sdk.updateTag(key: "plan", value: "team")
+            try await sdk.removeTag(key: "plan")
+
+            let recorded = await transport.recorded
+            #expect(recorded.map(\.httpMethod) == ["POST", "PATCH", "DELETE"])
+            #expect(
+                recorded.map { $0.url?.lastPathComponent } == [
+                    "add-subscriber-tag", "update-subscriber-tag", "remove-subscriber-tag",
+                ])
+            for index in 0..<3 {
+                let data = try await transport.requestData(at: index)
+                #expect(data["tagKey"] as? String == "plan")
+                #expect(data["tagId"] == nil)
+                #expect(data["subscriberId"] as? String == "sub_1")
+            }
+            #expect(try await transport.requestData(at: 1)["value"] as? String == "team")
+
+            await PushFire.shutdown()
+        }
+
         @Test func addTagsSendsEachTagInOrderAndReportsBothOutcomes() async throws {
             await PushFire.shutdown()
             let (sdk, transport) = try await install(

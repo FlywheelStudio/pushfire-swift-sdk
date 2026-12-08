@@ -9,7 +9,7 @@ SDK after that backend change is on production.
    `timezone`, the IANA zone from `TimeZone.current.identifier`. The backend ignores an invalid
    value. Production strips unknown keys today, so sending it early is harmless.
 2. **Session ping.** On launch and on `didBecomeActive`, the SDK PATCHes `update-device` with
-   the full device body, at most once every 30 minutes. The backend records an activity sample
+   `{id, timezone}`, at most once every 30 minutes (0.3.0 and 0.4.0 sent the full device body). The backend records an activity sample
    (at most one per UTC hour) for every successful device call and learns each subscriber's
    best hour from them.
 
@@ -17,10 +17,10 @@ SDK after that backend change is on production.
 
 - `DeviceInfo.timezone` comes from `SystemDeviceInfoProvider`. Every `Device` the
   `DeviceService` builds carries it, including the register-device body (`withoutId`).
-- `DeviceService.sendSessionPingIfDue()` skips when no device id or token is stored, or while a
-  registration is in flight. It builds the full body (`update-device` is not a partial patch):
-  stored id and token, device info, `pushNotificationEnabled` = OS permission and the PushFire
-  preference, and `timezone`.
+- `DeviceService.sendSessionPingIfDue()` skips when no device id is stored, or while a
+  registration is in flight. Since 0.5.0 it sends `SessionPingBody {id, timezone}` only: the
+  backend `update-device` schema is partial (`deviceUpdateSchema.partial()`), and a full body
+  could overwrite a token or permission change in flight (issue #16).
 - `isSessionPingDue()` looks at the later of `pushfire_last_registered_at` and
   `pushfire_last_device_activity_at`. `update()` stamps the activity key on success, so a
   permission sync, a token change or a daily re-register counts as the ping. A stored time more
@@ -37,7 +37,7 @@ SDK after that backend change is on production.
 
 `Tests/PushFireTests/Services/DeviceServiceSessionPingTests.swift` (injected clock): time zone
 in register, update and preference bodies; `timezone` key and nil omission in encoding; full
-ping body; 30-minute throttle (29 min skips, 30 min sends); throttle survives a relaunch; recent
+ping body is `{id, timezone}` only; no stored token needed; 30-minute throttle (29 min skips, 30 min sends); throttle survives a relaunch; recent
 register or update counts as the ping; no ping without a device; failed ping does not throw and
 waits; future time ignored. `PushFireCoreTests`: launch ping then no foreground ping; foreground
 ping when due.
