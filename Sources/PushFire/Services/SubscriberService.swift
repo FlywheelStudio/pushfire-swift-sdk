@@ -419,15 +419,20 @@ actor SubscriberService {
         case loggedOut
         /// The app is anonymous: the adopted device was detached from the other subscriber.
         case detached
-        /// The detach failed. A transient failure is saved as a pending logout.
+        /// The detach failed. Nothing was logged in. For an anonymous app, a transient failure
+        /// is saved as a pending logout.
         case notDetached
     }
 
     /// Brings the subscriber state in line with a device adopted after a 409
     /// `device_token_exists` (decision 005).
     ///
-    /// - A logged-in app logs the cached external id in again on the adopted device, with
-    ///   the hash stored for that external id. The cached profile stays.
+    /// - The SDK first detaches the other subscriber with logout-subscriber, without a hash.
+    ///   Then a logged-in app logs the cached external id in again on the adopted device,
+    ///   with the hash stored for that external id. The cached profile stays. If the detach
+    ///   fails, a logged-in app does not log in (a login over an identified subscriber
+    ///   renames or deletes it on today's backend) and does not retry; the cached subscriber
+    ///   stays as it is.
     /// - An anonymous app never takes over the other subscriber. It calls logout-subscriber
     ///   for the adopted device, so the server moves it to a new anonymous subscriber.
     ///   With identity verification on and an identified other subscriber, the public key
@@ -444,12 +449,24 @@ actor SubscriberService {
             logger.debug("A login or logout ran after the device was adopted - nothing to do")
             return .unchanged
         }
-        if let current = currentSubscriber(), let currentId = current.id {
-            guard adopted.subscriberId != currentId else { return .unchanged }
-            return await loginAgain(current, on: adopted.deviceId)
+        let current = currentSubscriber()
+        if let current, current.id != nil, adopted.subscriberId == current.id {
+            return .unchanged
         }
-        guard let other = adopted.subscriberId else { return .unchanged }
-        return await detach(adopted.deviceId, from: other)
+        guard let other = adopted.subscriberId else {
+            if let current, current.id != nil {
+                return await loginAgain(current, on: adopted.deviceId)
+            }
+            return .unchanged
+        }
+        // Detach the other subscriber first, also for a logged-in app. Today's backend
+        // (private_login_subscriber_with_anonymous_replacement) treats the device's current
+        // subscriber as anonymous on login, so a login over an identified subscriber
+        // renames or deletes that other user. Log in again only after a successful detach.
+        let detached = await detach(
+            adopted.deviceId, from: other, savePendingOnFailure: current?.id == nil)
+        guard detached == .detached, let current, current.id != nil else { return detached }
+        return await loginAgain(current, on: adopted.deviceId)
     }
 
     private func loginAgain(_ current: Subscriber, on deviceId: String) async -> AdoptionOutcome {
@@ -495,7 +512,14 @@ actor SubscriberService {
         }
     }
 
-    private func detach(_ deviceId: String, from other: String) async -> AdoptionOutcome {
+    /// Calls logout-subscriber for the other subscriber of an adopted device, without a hash.
+    /// A failure is final for a logged-in app (no login, no retry). An anonymous app saves a
+    /// transient failure as a pending logout.
+    private func detach(
+        _ deviceId: String,
+        from other: String,
+        savePendingOnFailure: Bool
+    ) async -> AdoptionOutcome {
         generation += 1
         defer { generation += 1 }
         logger.info("Detaching the adopted device \(deviceId) from subscriber \(other)")
@@ -505,13 +529,13 @@ actor SubscriberService {
             try await sendLogout(pending)
             return .detached
         } catch {
-            if Self.isFinal(error) {
+            if savePendingOnFailure && !Self.isFinal(error) {
+                savePendingLogout(pending)
+            } else {
                 logger.warning(
                     "Could not detach the adopted device from the other subscriber. It stays "
                         + "linked until the app logs a user in",
                     error)
-            } else {
-                savePendingLogout(pending)
             }
             return .notDetached
         }

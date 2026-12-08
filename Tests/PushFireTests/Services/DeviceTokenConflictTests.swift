@@ -259,10 +259,11 @@ private func paths(_ transport: FakeTransport) async -> [String] {
         #expect(await services.subscribers.pendingLogoutSubscriberId() == "sub_other")
     }
 
-    @Test func aLoggedInAppLogsInAgainWithTheHashForItsExternalId() async throws {
+    @Test func aLoggedInAppDetachesFirstThenLogsInAgainWithItsHash() async throws {
         let transport = FakeTransport(
             responses: [
                 tokenExists, registered("dev_other", "sub_other"),
+                .ok(#"{"message":"Subscriber logout successfully","subscriberId":"sub_new"}"#),
                 .ok(#"{"subscriberId":"sub_1"}"#),
             ])
         let store = loggedIn(tokenChangedStore())
@@ -272,12 +273,23 @@ private func paths(_ transport: FakeTransport) async -> [String] {
 
         await core.start()
 
-        #expect(await paths(transport) == ["update-device", "register-device", "login-subscriber"])
-        let login = try await transport.requestData(at: 2)
+        // Detach first: on today's backend a login over an identified subscriber renames or
+        // deletes it.
+        #expect(
+            await paths(transport) == [
+                "update-device", "register-device", "logout-subscriber", "login-subscriber",
+            ])
+        let logout = try await transport.requestData(at: 2)
+        #expect(logout["deviceId"] as? String == "dev_other")
+        #expect(logout["subscriberId"] as? String == "sub_other")
+        #expect(
+            await transport.recorded[2].value(forHTTPHeaderField: APIClient.identityHashHeader)
+                == nil)
+        let login = try await transport.requestData(at: 3)
         #expect(login["deviceId"] as? String == "dev_other")
         #expect(login["externalId"] as? String == "user_1")
         #expect(login["name"] == nil)
-        let request = await transport.recorded[2]
+        let request = await transport.recorded[3]
         #expect(request.value(forHTTPHeaderField: APIClient.identityHashHeader) == hashA)
 
         let subscriber = await core.currentSubscriber()
@@ -297,6 +309,46 @@ private func paths(_ transport: FakeTransport) async -> [String] {
         await core.shutdown()
     }
 
+    @Test func aLoggedInAppWhoseDetachFailsDoesNotLogInAndDoesNotRetry() async throws {
+        let unauthorized = FakeTransport.Response.failure(
+            401,
+            #"{"error":"x","errors":[{"code":"identity_verification_required","message":"x"}]}"#
+        )
+        for detachFailure in [unauthorized, .failure(503, #"{"error":"unavailable"}"#)] {
+            let transport = FakeTransport(
+                responses: [tokenExists, registered("dev_other", "sub_identified"), detachFailure])
+            let store = loggedIn(tokenChangedStore())
+            let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)]
+            )
+            let lifecycle = FakeLifecycleObserver()
+            let core = PushFireCore(
+                config: PushFireConfiguration(apiKey: "k", requestNotificationPermission: false),
+                transport: transport,
+                store: store,
+                secureStore: secureStore,
+                deviceInfo: FakeDeviceInfoProvider(),
+                permissions: FakePermissionProvider(status: .authorized),
+                tokens: FakeTokenProvider(),
+                lifecycle: lifecycle,
+                authProvider: nil,
+                apnsPollInterval: .milliseconds(1),
+                apnsPollAttempts: 2
+            )
+
+            await core.start()
+            lifecycle.emitDidBecomeActive()
+            try await Task.sleep(nanoseconds: 100_000_000)
+
+            #expect(
+                await paths(transport) == ["update-device", "register-device", "logout-subscriber"])
+            #expect(await core.deviceId() == "dev_other")
+            // No login over the other subscriber; the cached session stays as it was.
+            #expect(await core.subscriberId() == "sub_1")
+            #expect(secureStore.string(forKey: SecureStorageKey.pendingLogout) == nil)
+            await core.shutdown()
+        }
+    }
+
     @Test func aLoggedInAppOnItsOwnSubscriberDoesNotLogInAgain() async throws {
         let services = await makeServices(
             transport: FakeTransport(responses: []), store: loggedIn(tokenChangedStore()))
@@ -310,10 +362,13 @@ private func paths(_ transport: FakeTransport) async -> [String] {
 
     @Test func aFailedLoginAgainClearsTheCachedSubscriber() async throws {
         let transport = FakeTransport(
-            response: .failure(
-                401,
-                #"{"error":"x","errors":[{"code":"identity_verification_required","message":"x"}]}"#
-            ))
+            responses: [
+                .ok(#"{"subscriberId":"sub_new"}"#),
+                .failure(
+                    401,
+                    #"{"error":"x","errors":[{"code":"identity_verification_required","message":"x"}]}"#
+                ),
+            ])
         let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)])
         let services = await makeServices(
             transport: transport, store: loggedIn(tokenChangedStore()), secureStore: secureStore)

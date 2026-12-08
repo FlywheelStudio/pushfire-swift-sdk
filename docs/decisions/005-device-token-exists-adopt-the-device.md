@@ -26,12 +26,23 @@ When `update-device` returns 409 `device_token_exists`:
    clear the cached subscriber and its identity hash first.
 3. After the registration ends, and only if no login or logout ran since the request went out
    (the session generation, issue #16):
-   - **Logged in** (a cached external id): log in again on the adopted device with that external
-     id and the identity hash stored for it. The cached profile stays. If the login fails, clear
-     the cached subscriber and emit `.subscriberLoggedOut` (the decision 001 fallback).
-   - **Anonymous**: never adopt the other subscriber. Call `logout-subscriber` for the adopted
-     device and the returned subscriber, without a hash, so the server moves the device to a new
-     anonymous subscriber.
+   - **Same subscriber** as the cached one: nothing more to do.
+   - **Another subscriber, any app state**: first detach the device from it. Call
+     `logout-subscriber` for the adopted device and the returned subscriber, without a hash, so
+     the server moves the device to a new anonymous subscriber. Never adopt the other subscriber.
+   - **Logged in** (a cached external id), and only after the detach succeeded: log in again on
+     the adopted device with that external id and the identity hash stored for it. The cached
+     profile stays. If the login fails, clear the cached subscriber and emit
+     `.subscriberLoggedOut` (the decision 001 fallback).
+   - **Logged in, and the detach failed** (for example 401): keep the adopted device id and the
+     cached subscriber, do not log in, log one warning, do not retry.
+   - **Logged in, and the reply names no subscriber**: log in again directly.
+
+   Why detach first: the backend login RPC
+   (`private_login_subscriber_with_anonymous_replacement`) treats the device's current
+   subscriber as anonymous even when it has an external id. A login straight over another user's
+   subscriber renames or deletes that user. The React Native SDK does the same
+   (`handleTokenOwner`, `src/core/subscriberService.ts`).
 4. One recovery per token per session. A second 409 for the same token is not recovered again:
    the SDK keeps the old token for that session, as in 0.4.0.
 
@@ -40,13 +51,15 @@ When `update-device` returns 409 `device_token_exists`:
 `logout-subscriber` runs `private_check_subscriber_identity` for a client key. It returns `ok`
 when the project has identity verification off and no hash is sent, and for an anonymous
 subscriber. It returns 401 `identity_verification_required` when verification is on and the
-other subscriber has an external id. The SDK cannot fix that 401: it has no hash for another user.
+other subscriber has an external id (backend PR #263, decision 052). The SDK cannot fix that 401: it has no hash for another user.
 
 Safest behavior for that case: keep the adopted device id (the push token reaches this phone
 through that row whatever the SDK stores, so refusing the row changes nothing for privacy), log a
 warning, and do not retry. The device stays linked to the other subscriber until the app logs a
-user in, which moves the device to the app's own subscriber. A network error, 408, 429 or 5xx on
-this logout is saved as a pending logout and sent again (issue #16).
+user in, which moves the device to the app's own subscriber. For an anonymous app, a network error,
+408, 429 or 5xx on this logout is saved as a pending logout and sent again (issue #16). For a
+logged-in app, every failed detach is final for the session: the SDK must not log in over the
+other subscriber, and a pending logout cannot carry the later login.
 
 ## Alternatives considered
 
@@ -58,7 +71,8 @@ this logout is saved as a pending logout and sent again (issue #16).
 
 ## Consequences
 
-- A logged-in user keeps the session across the token change.
+- A logged-in user keeps the session across the token change when the detach succeeds. When it
+  fails, the device stays on the other subscriber until the next login.
 - An anonymous app on a verification-on project can stay linked to another identified subscriber
   until a login. Same as an app reinstall today, where register-device returns the old
   subscriber and the SDK has nothing cached to compare.
