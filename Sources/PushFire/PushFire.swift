@@ -1,4 +1,6 @@
 import Foundation
+import PushFireAnalyticsCore
+import UserNotifications
 
 /// The PushFire SDK.
 ///
@@ -60,7 +62,7 @@ public final class PushFire: Sendable {
                 )
                 await core.start()
                 let pushFire = PushFire(core: core)
-                lock.withLock { Self.instance = pushFire }
+                await install(pushFire)
                 return pushFire
             }
             Self.configureTask = newTask
@@ -118,7 +120,7 @@ public final class PushFire: Sendable {
             let newTask = Task<PushFire, any Error> {
                 await core.start()
                 let pushFire = PushFire(core: core)
-                lock.withLock { Self.instance = pushFire }
+                await install(pushFire)
                 return pushFire
             }
             Self.configureTask = newTask
@@ -391,5 +393,49 @@ public final class PushFire: Sendable {
     /// Logs out and clears all local SDK state.
     public func reset() async throws {
         try await core.reset()
+    }
+
+    // MARK: - Push receipts
+
+    /// Events handled before `configure` completed. A tap that starts the app reaches the
+    /// notification delegate before the SDK is ready, so the event waits here.
+    nonisolated(unsafe) private static var eventsBeforeConfigure = MessageEventQueue()
+
+    /// Makes the instance available and records the events that waited for it.
+    private static func install(_ pushFire: PushFire) async {
+        let waiting = lock.withLock { () -> [MessageEvent] in
+            Self.instance = pushFire
+            let waiting = eventsBeforeConfigure.events
+            eventsBeforeConfigure.removeAll()
+            return waiting
+        }
+        if !waiting.isEmpty {
+            await pushFire.core.recordMessageEvents(waiting)
+        }
+    }
+
+    /// Queues a push receipt for a PushFire payload and returns at once. Returns false for
+    /// a payload without a PushFire message id (`pf_mid`).
+    @discardableResult
+    static func recordMessageEvent(
+        _ type: MessageEvent.Kind,
+        userInfo: [AnyHashable: Any]
+    ) -> Bool {
+        guard let messageId = PushPayload.messageId(from: userInfo) else { return false }
+        let event = MessageEvent(
+            messageId: messageId,
+            type: type,
+            occurredAt: Date(),
+            origin: .app
+        )
+        let configured = lock.withLock { () -> PushFire? in
+            if let instance = Self.instance { return instance }
+            eventsBeforeConfigure.append(event)
+            return nil
+        }
+        if let configured {
+            Task { await configured.core.recordMessageEvents([event]) }
+        }
+        return true
     }
 }
