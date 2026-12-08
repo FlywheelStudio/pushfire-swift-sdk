@@ -25,3 +25,10 @@ The SDK clears the cached subscriber and emits `.subscriberLoggedOut`. It does n
 
 An app that wants the session back calls `login` again. With an auth provider, the
 next auth event logs in again, because the cached subscriber no longer matches.
+
+## Exception
+
+Decision [005](005-device-token-exists-adopt-the-device.md) (0.5.0): after a 409
+`device_token_exists`, the SDK adopts the device row that has the new token and logs the cached
+external id in again on it. This is not the erase case: the server did not detach the user, the
+token moved to another row.

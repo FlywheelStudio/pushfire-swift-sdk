@@ -1,6 +1,65 @@
 # Changelog
 
-## 0.4.0
+## 0.5.0 - 2026-12-08
+
+### Added
+
+- Tap callback (issue #15). Call `PushFire.notificationOpened(from:)` in
+  `userNotificationCenter(_:didReceive:withCompletionHandler:)`. It returns a
+  `PushFireNotificationOpened` with `link` (a `URL?`), `data` (the full `userInfo`) and
+  `messageId`. It returns nil for the dismiss action. `notificationOpened(userInfo:)` does
+  the same from the payload. Both are static and work before `configure` completes.
+- Push link. PushFire puts the link of a push in `data.link`, a string at the top level of
+  `userInfo` (backend decision 051). `PushFireNotificationOpened.link` is that value as a
+  `URL`, or nil when it is missing or has no scheme. The SDK does not open the link:
+  route it yourself.
+- Push receipts. A tap on a PushFire push (it carries `pf_mid`) sends an `opened` receipt to
+  `track-message-events`. A failed receipt stays in a queue and goes out on the next launch or
+  foreground.
+- Automatic open tracking, on by default (`PushFireConfiguration.trackNotificationOpens`).
+  `configure` puts a proxy in front of the app's `UNUserNotificationCenterDelegate`. The proxy
+  records every tap that iOS delivers after `configure` starts, then passes the call on to the
+  app's delegate unchanged. It stays in front when the app sets a new delegate. A tap that
+  starts the app is recorded when `configure` starts on the main thread during launch. Each
+  message counts as opened one time, also when the app calls `notificationOpened(from:)` too.
+  `UNUserNotificationCenter.current().delegate` returns the proxy. Pass
+  `trackNotificationOpens: false` to keep the delegate untouched.
+- Delivery receipts. The new `PushFireNotificationExtension` product reports `delivered` from a
+  Notification Service Extension. Subclass `PushFireNotificationService`, or call
+  `PushFireDelivery.reportDelivery(of:appGroup:apiKey:baseURL:timeout:completion:)` from your
+  own extension (an `async` form without `completion` also exists). The report waits at most 3 seconds, never throws, and the extension always shows
+  the notification. Set `PushFireConfiguration.appGroup` in the app, and the same App Group in
+  the extension, so the extension can read the API key and the device id.
+- Tag calls by tag key (issue #18): `addTag(key:value:)`, `updateTag(key:value:)` and
+  `removeTag(key:)`. The key is the one you see in the console (1 to 64 characters). They
+  return nothing, because the API returns no tag id for a key. The tag id methods do not
+  change.
+- `PushFireError.isSubscriberNotFound` and `isDeviceTokenExists`.
+
+### Changed
+
+- When push analytics is off for the project, the API answers `403 feature_disabled`. The SDK
+  drops the receipts, sends no more until the next launch, and reports no error to the app.
+  Any other 4xx (except 408 and 429) drops the batch the same way, so there is no retry loop.
+- New push token already on another device (`409 device_token_exists`): the SDK now registers
+  the token and uses the device id that PushFire returns. It never takes over the other
+  subscriber: it first logs the device out of that subscriber, without a hash. A logged-in app
+  then logs in again with its external id and stored identity hash. If that logout fails (for
+  example `401` on a project with identity verification on), the SDK keeps the device id, does
+  not log in, logs one warning and does not retry. One recovery per token per session. Up to
+  0.4.0 the SDK kept the old token for good.
+- State races (issue #16):
+  - A `register-device` reply that arrives after a login or a logout no longer overwrites the
+    new session.
+  - `login` and `logout` wait for a registration in flight and run one at a time.
+  - A `logout` that fails with a network error, 408, 429 or 5xx still clears the local session.
+    The SDK keeps the request in the Keychain and sends it again on launch and on foreground.
+  - A first registration that failed is tried again when the app comes to the foreground.
+- The session ping sends only the device id and the time zone to `update-device`.
+
+## 0.4.0 - 2026-12-06
+
+## 0.4.0 - 2026-12-06
 
 ### Added
 

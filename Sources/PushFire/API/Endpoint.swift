@@ -11,13 +11,14 @@ enum Endpoint: String, Sendable {
     case updateSubscriberTag = "update-subscriber-tag"
     case removeSubscriberTag = "remove-subscriber-tag"
     case createWorkflowExecution = "create-workflow-execution"
+    case trackMessageEvents = "track-message-events"
 
     var path: String { rawValue }
 
     var method: String {
         switch self {
         case .registerDevice, .loginSubscriber, .logoutSubscriber,
-            .addSubscriberTag, .createWorkflowExecution:
+            .addSubscriberTag, .createWorkflowExecution, .trackMessageEvents:
             return "POST"
         case .updateDevice, .updateSubscriber, .updateSubscriberTag:
             return "PATCH"

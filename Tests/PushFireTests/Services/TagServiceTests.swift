@@ -246,3 +246,100 @@ private func makeTagService(
     let recorded = await transport.recorded
     #expect(recorded.isEmpty)
 }
+
+// MARK: - Tag keys (issue #18, decision 003)
+
+@Suite struct TagKeyTests {
+    private func keys(_ transport: FakeTransport, _ index: Int = 0) async throws -> Set<String> {
+        let body = try JSONSerialization.jsonObject(
+            with: try #require(await transport.recorded[index].httpBody))
+        let data = try #require((body as? [String: Any])?["data"] as? [String: Any])
+        return Set(data.keys)
+    }
+
+    @Test func addTagByKeySendsTagKeyAndNoTagId() async throws {
+        let transport = FakeTransport(response: .ok(#"{"message":"Subscriber tag added"}"#))
+        let service = makeTagService(transport: transport)
+
+        try await service.addTag(key: "plan", value: "pro")
+
+        let recorded = await transport.recorded
+        #expect(recorded[0].url?.lastPathComponent == "add-subscriber-tag")
+        #expect(recorded[0].httpMethod == "POST")
+        #expect(try await keys(transport) == ["tagKey", "subscriberId", "value"])
+        let data = try await transport.requestData(at: 0)
+        #expect(data["tagKey"] as? String == "plan")
+        #expect(data["subscriberId"] as? String == "sub_1")
+        #expect(data["value"] as? String == "pro")
+    }
+
+    @Test func updateTagByKeyPatches() async throws {
+        let transport = FakeTransport(response: .ok("{}"))
+        let service = makeTagService(transport: transport)
+
+        try await service.updateTag(key: "plan", value: "team")
+
+        let recorded = await transport.recorded
+        #expect(recorded[0].url?.lastPathComponent == "update-subscriber-tag")
+        #expect(recorded[0].httpMethod == "PATCH")
+        #expect(try await keys(transport) == ["tagKey", "subscriberId", "value"])
+    }
+
+    @Test func removeTagByKeyDeletesWithoutValue() async throws {
+        let transport = FakeTransport(response: .ok("{}"))
+        let service = makeTagService(transport: transport)
+
+        try await service.removeTag(key: "plan")
+
+        let recorded = await transport.recorded
+        #expect(recorded[0].url?.lastPathComponent == "remove-subscriber-tag")
+        #expect(recorded[0].httpMethod == "DELETE")
+        #expect(try await keys(transport) == ["tagKey", "subscriberId"])
+    }
+
+    @Test func aTagIdCallSendsNoTagKey() async throws {
+        let transport = FakeTransport(response: .ok("{}"))
+        let service = makeTagService(transport: transport)
+
+        _ = try await service.addTag("6f1c2c9e-0000-4000-8000-000000000001", value: "pro")
+
+        #expect(try await keys(transport) == ["tagId", "subscriberId", "value"])
+    }
+
+    @Test func aKeyCallSendsTheIdentityHash() async throws {
+        let hash = String(repeating: "b", count: 64)
+        let secureStore = FakeSecureStore([
+            SecureStorageKey.identity: #"{"externalId":"u_1","hash":"\#(hash)"}"#
+        ])
+        let transport = FakeTransport(response: .ok("{}"))
+        let service = makeTagService(transport: transport, secureStore: secureStore)
+
+        try await service.addTag(key: "plan", value: "pro")
+
+        let request = await transport.recorded[0]
+        #expect(request.value(forHTTPHeaderField: APIClient.identityHashHeader) == hash)
+    }
+
+    @Test func aKeyCallNeedsALoggedInSubscriber() async throws {
+        let transport = FakeTransport(responses: [])
+        let service = makeTagService(transport: transport, subscriberId: nil)
+
+        await #expect(throws: PushFireError.self) {
+            try await service.addTag(key: "plan", value: "pro")
+        }
+        #expect(await transport.recorded.isEmpty)
+    }
+
+    @Test func anEmptyOrLongKeyIsRefusedBeforeAnyRequest() async throws {
+        let transport = FakeTransport(responses: [])
+        let service = makeTagService(transport: transport)
+
+        await #expect(throws: PushFireError.self) {
+            try await service.removeTag(key: "")
+        }
+        await #expect(throws: PushFireError.self) {
+            try await service.updateTag(key: String(repeating: "k", count: 65), value: "x")
+        }
+        #expect(await transport.recorded.isEmpty)
+    }
+}

@@ -130,6 +130,25 @@ extension PushFireError {
 }
 
 extension PushFireError {
+    /// True for HTTP 404 with code `subscriber_not_found`.
+    var isSubscriberNotFound: Bool {
+        guard case .api(_, let code, let statusCode, _) = self, statusCode == 404 else {
+            return false
+        }
+        return code == "subscriber_not_found"
+    }
+
+    /// True for HTTP 409 with code `device_token_exists`: another device in the project
+    /// has the push token that update-device tried to set.
+    var isDeviceTokenExists: Bool {
+        guard case .api(_, let code, let statusCode, _) = self, statusCode == 409 else {
+            return false
+        }
+        return code == "device_token_exists"
+    }
+}
+
+extension PushFireError {
     /// True for `identityVerificationRequired` and `identityVerificationFailed`.
     public var isIdentityVerificationError: Bool {
         switch self {

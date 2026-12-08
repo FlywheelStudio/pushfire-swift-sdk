@@ -24,6 +24,10 @@ enum StorageKey {
     /// When update-device last succeeded or a session ping was last sent: milliseconds
     /// since the epoch, as a string. Throttles the session ping.
     static let lastDeviceActivityAt = "pushfire_last_device_activity_at"
+    /// Push analytics events not sent yet, as a JSON array.
+    static let messageEventQueue = "pushfire_message_event_queue"
+    /// The last capabilities value the backend recorded: `<deviceId>|<true or false>`.
+    static let reportedCapabilities = "pushfire_reported_capabilities"
 }
 
 /// The live store, backed by `UserDefaults`.

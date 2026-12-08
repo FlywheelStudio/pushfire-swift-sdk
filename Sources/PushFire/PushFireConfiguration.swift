@@ -43,6 +43,25 @@ public struct PushFireConfiguration: Sendable {
     /// Notification Service Extension. Defaults to `UserDefaults.standard`.
     public let userDefaultsSuiteName: String?
 
+    /// The App Group identifier the app shares with its Notification Service Extension,
+    /// for example `group.com.example.app`.
+    ///
+    /// When set, the SDK writes the API key, the base URL and the device id to the group's
+    /// `UserDefaults`. `PushFireNotificationService` reads them there and reports exact
+    /// push delivery. The app target and the extension target must both have the App
+    /// Groups capability with this group. Nil when the app has no extension.
+    public let appGroup: String?
+
+    /// Records an `opened` receipt for every notification tap without app code. Default true.
+    ///
+    /// When true, `configure` puts a small proxy in front of the app's
+    /// `UNUserNotificationCenterDelegate`. The proxy records the tap, then passes every call
+    /// to the app's delegate unchanged. It stays in front when the app sets a new delegate.
+    /// `UNUserNotificationCenter.current().delegate` then returns the proxy, not your object.
+    /// Set false to keep the delegate untouched; then call `PushFire.notificationOpened(from:)`
+    /// in your delegate for every tap.
+    public let trackNotificationOpens: Bool
+
     public init(
         apiKey: String,
         baseURL: URL = URL(string: "https://api.pushfire.app/functions/v1/")!,
@@ -50,7 +69,9 @@ public struct PushFireConfiguration: Sendable {
         timeout: TimeInterval = 30,
         requestNotificationPermission: Bool = true,
         registerWithoutPrompt: Bool = false,
-        userDefaultsSuiteName: String? = nil
+        userDefaultsSuiteName: String? = nil,
+        appGroup: String? = nil,
+        trackNotificationOpens: Bool = true
     ) {
         self.apiKey = apiKey
         self.baseURL = baseURL
@@ -59,6 +80,8 @@ public struct PushFireConfiguration: Sendable {
         self.requestNotificationPermission = requestNotificationPermission
         self.registerWithoutPrompt = registerWithoutPrompt
         self.userDefaultsSuiteName = userDefaultsSuiteName
+        self.appGroup = appGroup
+        self.trackNotificationOpens = trackNotificationOpens
     }
 
     /// Throws if the configuration cannot be used.
@@ -85,7 +108,9 @@ extension PushFireConfiguration: CustomStringConvertible, CustomDebugStringConve
         enableLogging: \(enableLogging), timeout: \(timeout), \
         requestNotificationPermission: \(requestNotificationPermission), \
         registerWithoutPrompt: \(registerWithoutPrompt), \
-        userDefaultsSuiteName: \(userDefaultsSuiteName ?? "nil"))
+        userDefaultsSuiteName: \(userDefaultsSuiteName ?? "nil"), \
+        appGroup: \(appGroup ?? "nil"), \
+        trackNotificationOpens: \(trackNotificationOpens))
         """
     }
 
@@ -102,6 +127,8 @@ extension PushFireConfiguration: CustomStringConvertible, CustomDebugStringConve
                 "requestNotificationPermission": requestNotificationPermission,
                 "registerWithoutPrompt": registerWithoutPrompt,
                 "userDefaultsSuiteName": userDefaultsSuiteName as Any,
+                "appGroup": appGroup as Any,
+                "trackNotificationOpens": trackNotificationOpens,
             ],
             displayStyle: .struct
         )
