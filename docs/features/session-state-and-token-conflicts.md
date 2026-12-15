@@ -14,7 +14,8 @@ Version 0.5.0 (PR to `dev`, release pending). Covers issue #16 (state races) and
    local session and throws. The SDK saves the request and sends it again on launch, on each
    foreground, and when `register-device` returns that subscriber. A new login sends it once
    first, then goes on whatever the result: the backend login treats the device's current
-   subscriber as anonymous and would rename or delete it. `reset()` removes it.
+   subscriber as anonymous and would rename or delete it. `reset()` keeps it, also one saved
+   by its own failed logout, so the server still unlinks the old subscriber (as in Flutter).
 4. **First registration.** Foreground registers when no device id is stored.
 5. **409 `device_token_exists`.** When `update-device` refuses a new token because another
    device row has it, the SDK registers the token and adopts the returned device id. It never
@@ -65,7 +66,7 @@ on, backend PR #263, decision 052), `login-subscriber`.
   only the current generation counts; failed (and timed-out) logout saved and retried; transient
   vs final errors; identity error not saved; `subscriber_device_not_found` ends it; a login
   sends it first and goes on when it fails; another subscriber drops it; start and foreground
-  retry it; a server move clears the hash and emits `.subscriberLoggedOut`; `reset()` removes
+  retry it; a server move clears the hash and emits `.subscriberLoggedOut`; `reset()` keeps
   it, also when its logout fails; foreground registers after a failed first registration.
 - `Tests/PushFireTests/Services/DeviceTokenConflictTests.swift` (13 tests): 409 → register →
   adopt; a repeated 409 does not loop; anonymous + other subscriber → detach, no takeover;

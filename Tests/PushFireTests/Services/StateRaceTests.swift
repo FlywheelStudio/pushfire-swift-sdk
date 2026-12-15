@@ -551,37 +551,52 @@ private func makeCore(
         await core.shutdown()
     }
 
-    @Test func resetClearsAPendingLogout() async throws {
+    @Test func resetKeepsAPendingLogout() async throws {
+        let saved = #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#
         let secureStore = FakeSecureStore()
-        secureStore.setString(
-            #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#, forKey: SecureStorageKey.pendingLogout)
+        secureStore.setString(saved, forKey: SecureStorageKey.pendingLogout)
         let transport = FakeTransport(responses: [])
         let core = makeCore(transport: transport, store: dueStore(), secureStore: secureStore)
 
         try await core.reset()
 
-        #expect(pending(secureStore) == nil)
+        #expect(secureStore.string(forKey: SecureStorageKey.pendingLogout) == saved)
         #expect(await transport.recorded.isEmpty)
     }
 
-    @Test func resetWhenTheLogoutFailsStillClearsEverything() async throws {
+    @Test func aLogoutThatFailsDuringResetIsKeptAndSentAgain() async throws {
         let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)])
         let store = loggedInStore()
-        let transport = FakeTransport(response: .failure(503, #"{"error":"unavailable"}"#))
+        let transport = FakeTransport(
+            responses: [
+                .failure(503, #"{"error":"unavailable"}"#),
+                // The next start registers again; the server still links sub_1.
+                .ok(#"{"deviceId":"dev_1","subscriberId":"sub_1"}"#),
+                .ok(#"{"subscriberId":"sub_anon"}"#),
+            ])
         let core = makeCore(transport: transport, store: store, secureStore: secureStore)
         let events = EventLog(await core.eventStream())
 
         // The logout error does not reach the caller.
         try await core.reset()
 
-        let paths = await transport.recorded.map { $0.url?.lastPathComponent }
-        #expect(paths == ["logout-subscriber"])
         #expect(await waitUntil { await events.contains(.subscriberLoggedOut) })
         #expect(await core.currentSubscriber() == nil)
         #expect(await core.deviceId() == nil)
         #expect(secureStore.string(forKey: SecureStorageKey.identity) == nil)
-        // The failed logout is not kept: a reset leaves nothing to send.
-        #expect(pending(secureStore) == nil)
+        // Kept, so the server still unlinks the old subscriber and its pushes stop.
+        #expect(
+            pending(secureStore)
+                == PendingLogout(deviceId: "dev_1", subscriberId: "sub_1", hash: hashA))
+
+        await core.start()
+
+        #expect(await waitUntil { pending(secureStore) == nil })
+        let paths = await transport.recorded.map { $0.url?.lastPathComponent }
+        #expect(paths == ["logout-subscriber", "register-device", "logout-subscriber"])
+        let retry = try await transport.requestData(at: 2)
+        #expect(retry["deviceId"] as? String == "dev_1")
+        #expect(retry["subscriberId"] as? String == "sub_1")
         await core.shutdown()
     }
 

@@ -647,10 +647,12 @@ actor SubscriberService {
     ///
     /// Unlike `logout()`, this does not require a logged-in subscriber (a non-nil
     /// `id`) — it exists so `PushFireCore.reset()` can unconditionally wipe local
-    /// state, including a stored subscriber whose `id` is nil, and a saved logout.
-    func clearLocalData() {
-        clear()
-        secureStore.remove(forKey: SecureStorageKey.pendingLogout)
+    /// state, including a stored subscriber whose `id` is nil.
+    ///
+    /// Runs in the session queue, so it cannot interleave with a login or logout. A saved
+    /// logout stays: it is still sent, so the server unlinks the old subscriber.
+    func clearLocalData() async {
+        _ = try? await exclusive { await self.clear() }
     }
 
     /// Persists a subscriber locally.
