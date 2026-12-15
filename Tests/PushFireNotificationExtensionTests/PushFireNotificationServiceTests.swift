@@ -558,3 +558,44 @@ private func waitUntil(_ condition: () -> Bool) async -> Bool {
     }
     return false
 }
+
+// MARK: - One delivered receipt per message
+
+@Test func theExtensionClaimsTheMessageSoTheAppDoesNotReportItAgain() async throws {
+    let (storage, suite) = try sharedStorage()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+
+    let outcome = await PushFireDelivery.report(
+        request(pushFirePayload), storage: storage, apiKey: "k", baseURL: nil, timeout: 3,
+        transport: transport, session: DeliverySession())
+
+    #expect(outcome == .sent)
+    #expect(!storage.claimDelivery(of: "pfm_b_3f2504e0"))
+}
+
+@Test func aMessageTheAppAlreadyReportedIsNotSentAgain() async throws {
+    let (storage, suite) = try sharedStorage()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    #expect(storage.claimDelivery(of: "pfm_b_3f2504e0"))
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+
+    let outcome = await PushFireDelivery.report(
+        request(pushFirePayload), storage: storage, apiKey: "k", baseURL: nil, timeout: 3,
+        transport: transport, session: DeliverySession())
+
+    #expect(outcome == .alreadyReported)
+    #expect(transport.recorded.isEmpty)
+}
+
+@Test func theClaimListKeepsTheNewestIds() throws {
+    let (storage, suite) = try sharedStorage()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let capacity = ExtensionSharedStorage.deliveredMessageIdsCapacity
+    for index in 0...capacity {
+        #expect(storage.claimDelivery(of: "pfm_\(index)"))
+    }
+    // The oldest id fell out; the newest is still claimed.
+    #expect(storage.claimDelivery(of: "pfm_0"))
+    #expect(!storage.claimDelivery(of: "pfm_\(capacity)"))
+}

@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Added
+
+- Foreground delivery receipts, as in the Flutter SDK. The SDK reports `delivered` (origin
+  `app`) for each PushFire push iOS shows while the app is in the foreground, from the
+  notification delegate proxy's `willPresent`, with no app code. The app's delegate still runs
+  and decides the presentation. `trackNotificationOpens: false` turns it off with open
+  tracking.
+- `PushFire.notificationReceived(userInfo:)` reports `delivered` for a foreground push when the
+  app's notification delegate has no `willPresent` (iOS then sends the push to
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`). Call it there. It also
+  counts a data push; PushFire does not send data pushes today.
+- Each message is reported delivered one time. With `appGroup` set, the app and the
+  Notification Service Extension share a claim list (`pushfire_delivered_message_ids`), so a
+  push the extension reported is not reported again by the app, and the other way round.
+
 ### Fixed
 
 - Logs no longer show the external id, the user id from an auth provider or tag keys in

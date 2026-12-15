@@ -1,4 +1,5 @@
 import Foundation
+import PushFireAnalyticsCore
 import Testing
 import UserNotifications
 
@@ -28,30 +29,41 @@ final class FakeAppDelegate: NSObject, UNUserNotificationCenterDelegate, @unchec
     }
 }
 
-final class FakePresentingAppDelegate: NSObject, UNUserNotificationCenterDelegate {
+final class FakePresentingAppDelegate: NSObject, UNUserNotificationCenterDelegate,
+    @unchecked Sendable
+{
+    var presented: [UNNotification] = []
+    var onPresent: ((UNNotification) -> Void)?
+
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler:
             @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        presented.append(notification)
+        onPresent?(notification)
         completionHandler([.banner])
     }
 }
 
 /// `UNNotificationResponse` and `UNNotification` have no public initializer. The tests
 /// build them with the class factories that the system uses.
+func makeNotification(_ userInfo: [AnyHashable: Any]) throws -> UNNotification {
+    let content = UNMutableNotificationContent()
+    content.userInfo = userInfo
+    let request = UNNotificationRequest(identifier: "req", content: content, trigger: nil)
+    return try #require(
+        (UNNotification.self as AnyObject).perform(
+            NSSelectorFromString("notificationWithRequest:date:"), with: request, with: Date()
+        )?.takeUnretainedValue() as? UNNotification)
+}
+
 func makeResponse(
     _ userInfo: [AnyHashable: Any],
     action: String = UNNotificationDefaultActionIdentifier
 ) throws -> UNNotificationResponse {
-    let content = UNMutableNotificationContent()
-    content.userInfo = userInfo
-    let request = UNNotificationRequest(identifier: "req", content: content, trigger: nil)
-    let notification = try #require(
-        (UNNotification.self as AnyObject).perform(
-            NSSelectorFromString("notificationWithRequest:date:"), with: request, with: Date()
-        )?.takeUnretainedValue() as? UNNotification)
+    let notification = try makeNotification(userInfo)
     return try #require(
         (UNNotificationResponse.self as AnyObject).perform(
             NSSelectorFromString("responseWithNotification:actionIdentifier:"),
@@ -69,7 +81,10 @@ final class TapLog: @unchecked Sendable {
     private var ids: [String] = []
     var value: [String] { lock.withLock { ids } }
     func add(_ response: UNNotificationResponse) {
-        lock.withLock { ids.append(response.notification.request.identifier) }
+        addIdentifier(response.notification.request.identifier)
+    }
+    func addIdentifier(_ id: String) {
+        lock.withLock { ids.append(id) }
     }
 }
 
@@ -138,6 +153,27 @@ final class TapLog: @unchecked Sendable {
         #expect(proxy.responds(to: didReceive))
     }
 
+    @Test func aForegroundPushIsRecordedAndTheAppDelegateStillDecidesThePresentation() throws {
+        let host = FakeDelegateHost()
+        let app = FakePresentingAppDelegate()
+        host.delegate = app
+        let presented = TapLog()
+        let tracker = NotificationOpenTracker(
+            onTap: { _ in },
+            onPresent: { _ in presented.addIdentifier("presented") })
+        tracker.install(on: host)
+        defer { tracker.uninstall() }
+
+        var options: [UNNotificationPresentationOptions] = []
+        tracker.proxy.userNotificationCenter(
+            fakeCenter(), willPresent: try makeNotification(["pf_mid": "pfm_fg"]),
+            withCompletionHandler: { options.append($0) })
+
+        #expect(presented.value == ["presented"])
+        #expect(app.presented.count == 1)
+        #expect(options == [[.banner]])
+    }
+
     @Test func aDelegateTheAppSetsLaterIsWrappedAgain() async throws {
         let host = FakeDelegateHost()
         let tracker = NotificationOpenTracker(onTap: { _ in })
@@ -185,7 +221,10 @@ final class TapLog: @unchecked Sendable {
 extension PushFireFacadeTests {
     @Suite(.serialized)
     struct AutomaticOpenTrackingTests {
-        private func install(_ responses: [FakeTransport.Response]) async -> FakeTransport {
+        private func install(
+            _ responses: [FakeTransport.Response],
+            sharedStorage: ExtensionSharedStorage? = nil
+        ) async -> FakeTransport {
             let transport = FakeTransport(responses: responses)
             await PushFire.configureForTesting(
                 core: PushFireCore(
@@ -204,6 +243,7 @@ extension PushFireFacadeTests {
                     tokens: FakeTokenProvider(),
                     lifecycle: FakeLifecycleObserver(),
                     authProvider: nil,
+                    sharedStorage: sharedStorage,
                     apnsPollInterval: .milliseconds(1),
                     apnsPollAttempts: 2
                 )
@@ -211,12 +251,18 @@ extension PushFireFacadeTests {
             return transport
         }
 
-        /// The tracker as `configure` installs it: each tap goes to `notificationOpened`.
+        /// The tracker as `configure` installs it: each tap goes to `notificationOpened`,
+        /// each foreground push to `notificationReceived`.
         @MainActor
         private func liveTracker(on host: FakeDelegateHost) -> NotificationOpenTracker {
-            let tracker = NotificationOpenTracker(onTap: { response in
-                _ = PushFire.notificationOpened(from: response)
-            })
+            let tracker = NotificationOpenTracker(
+                onTap: { response in
+                    _ = PushFire.notificationOpened(from: response)
+                },
+                onPresent: { notification in
+                    PushFire.notificationReceived(
+                        userInfo: notification.request.content.userInfo)
+                })
             tracker.install(on: host)
             return tracker
         }
@@ -287,6 +333,132 @@ extension PushFireFacadeTests {
                 withCompletionHandler: {})
 
             #expect(await waitUntil { await transport.recorded.count == 1 })
+            await PushFire.shutdown()
+        }
+
+        // MARK: Foreground delivery
+
+        @Test @MainActor func aForegroundPushIsReportedDelivered() async throws {
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}")])
+            let host = FakeDelegateHost()
+            let app = FakePresentingAppDelegate()
+            host.delegate = app
+            let tracker = liveTracker(on: host)
+            defer { tracker.uninstall() }
+
+            var options: [UNNotificationPresentationOptions] = []
+            tracker.proxy.userNotificationCenter(
+                fakeCenter(), willPresent: try makeNotification(["pf_mid": "pfm_fg_1"]),
+                withCompletionHandler: { options.append($0) })
+
+            // The app's own delegate still runs and decides the presentation.
+            #expect(app.presented.count == 1)
+            #expect(options == [[.banner]])
+            #expect(await waitUntil { await transport.recorded.count == 1 })
+            let data = try await transport.requestData(at: 0)
+            let sent = try #require(data["events"] as? [[String: Any]])
+            #expect(sent.count == 1)
+            #expect(sent[0]["messageId"] as? String == "pfm_fg_1")
+            #expect(sent[0]["type"] as? String == "delivered")
+            #expect(sent[0]["origin"] as? String == "app")
+            await PushFire.shutdown()
+        }
+
+        @Test @MainActor func aForegroundPushFromAnotherSenderIsNotReported() async throws {
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}")])
+            let host = FakeDelegateHost()
+            let app = FakePresentingAppDelegate()
+            host.delegate = app
+            let tracker = liveTracker(on: host)
+            defer { tracker.uninstall() }
+
+            tracker.proxy.userNotificationCenter(
+                fakeCenter(), willPresent: try makeNotification(["aps": ["alert": "Hi"]]),
+                withCompletionHandler: { _ in })
+            PushFire.notificationReceived(userInfo: ["gcm.message_id": "1"])
+
+            #expect(app.presented.count == 1)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            #expect(await transport.recorded.isEmpty)
+            await PushFire.shutdown()
+        }
+
+        @Test @MainActor func aForegroundPushWithTheAppAlsoCallingIsReportedOnce() async throws {
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}"), .ok("{}")])
+            let host = FakeDelegateHost()
+            let app = FakePresentingAppDelegate()
+            app.onPresent = { PushFire.notificationReceived(userInfo: $0.request.content.userInfo) }
+            host.delegate = app
+            let tracker = liveTracker(on: host)
+            defer { tracker.uninstall() }
+
+            tracker.proxy.userNotificationCenter(
+                fakeCenter(), willPresent: try makeNotification(["pf_mid": "pfm_fg_twice"]),
+                withCompletionHandler: { _ in })
+            // The same push also reaches the app delegate's didReceiveRemoteNotification.
+            PushFire.notificationReceived(userInfo: ["pf_mid": "pfm_fg_twice"])
+
+            #expect(await waitUntil { await transport.recorded.count == 1 })
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            #expect(await transport.recorded.count == 1)
+            await PushFire.shutdown()
+        }
+
+        @Test @MainActor func aSecondReportAfterTheFirstWasSentIsNotSentAgain() async throws {
+            // No App Group: only the in-process dedupe can stop the second receipt. The queue
+            // is empty again once the first send succeeds, so it cannot.
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}"), .ok("{}")])
+            let payload: [AnyHashable: Any] = ["pf_mid": "pfm_fg_after_send"]
+
+            PushFire.notificationReceived(userInfo: payload)
+            #expect(await waitUntil { await transport.recorded.count == 1 })
+            // Let the first send finish and empty the queue.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+
+            PushFire.notificationReceived(userInfo: payload)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            #expect(await transport.recorded.count == 1)
+            await PushFire.shutdown()
+        }
+
+        @Test @MainActor func aPushTheExtensionReportedIsNotReportedAgain() async throws {
+            await PushFire.shutdown()
+            let suite = "pushfire.tests.\(UUID().uuidString)"
+            defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+            let shared = try #require(ExtensionSharedStorage(appGroup: suite))
+            // The extension runs before iOS shows the push and claims the message.
+            #expect(shared.claimDelivery(of: "pfm_fg_nse"))
+            let transport = await install([.ok("{}")], sharedStorage: shared)
+            let host = FakeDelegateHost()
+            host.delegate = FakePresentingAppDelegate()
+            let tracker = liveTracker(on: host)
+            defer { tracker.uninstall() }
+
+            tracker.proxy.userNotificationCenter(
+                fakeCenter(), willPresent: try makeNotification(["pf_mid": "pfm_fg_nse"]),
+                withCompletionHandler: { _ in })
+
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            #expect(await transport.recorded.isEmpty)
+            await PushFire.shutdown()
+        }
+
+        @Test @MainActor func aPushTheAppReportsItselfIsReportedDelivered() async throws {
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}")])
+
+            // A foreground push in application(_:didReceiveRemoteNotification:...), because
+            // the app's notification delegate has no willPresent.
+            PushFire.notificationReceived(userInfo: ["aps": ["alert": "Hi"], "pf_mid": "pfm_ad_1"])
+
+            #expect(await waitUntil { await transport.recorded.count == 1 })
+            let data = try await transport.requestData(at: 0)
+            let sent = try #require(data["events"] as? [[String: Any]])
+            #expect(sent.first?["type"] as? String == "delivered")
             await PushFire.shutdown()
         }
 

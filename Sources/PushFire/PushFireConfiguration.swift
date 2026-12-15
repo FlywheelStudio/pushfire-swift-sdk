@@ -52,14 +52,17 @@ public struct PushFireConfiguration: Sendable {
     /// Groups capability with this group. Nil when the app has no extension.
     public let appGroup: String?
 
-    /// Records an `opened` receipt for every notification tap without app code. Default true.
+    /// Records an `opened` receipt for every notification tap, and a `delivered` receipt for
+    /// every push shown in the foreground, without app code. Default true.
     ///
     /// When true, `configure` puts a small proxy in front of the app's
-    /// `UNUserNotificationCenterDelegate`. The proxy records the tap, then passes every call
-    /// to the app's delegate unchanged. It stays in front when the app sets a new delegate.
-    /// `UNUserNotificationCenter.current().delegate` then returns the proxy, not your object.
-    /// Set false to keep the delegate untouched; then call `PushFire.notificationOpened(from:)`
-    /// in your delegate for every tap.
+    /// `UNUserNotificationCenterDelegate`. The proxy records the tap (`didReceive`) or the
+    /// foreground push (`willPresent`, when your delegate implements it), then passes every
+    /// call to the app's delegate unchanged. It stays in front when the app sets a new
+    /// delegate. `UNUserNotificationCenter.current().delegate` then returns the proxy, not
+    /// your object. Set false to keep the delegate untouched; then call
+    /// `PushFire.notificationOpened(from:)` for every tap and
+    /// `PushFire.notificationReceived(userInfo:)` for every foreground push in your delegate.
     public let trackNotificationOpens: Bool
 
     public init(

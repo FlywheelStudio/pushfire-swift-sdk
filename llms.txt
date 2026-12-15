@@ -113,6 +113,7 @@ public final class PushFire: Sendable {
     public static func shutdown() async
     public static func notificationOpened(from response: UNNotificationResponse) -> PushFireNotificationOpened?  // nil for the dismiss action
     @discardableResult public static func notificationOpened(userInfo: [AnyHashable: Any]) -> PushFireNotificationOpened
+    public static func notificationReceived(userInfo: [AnyHashable: Any])  // delivered receipt for a foreground push that reaches application(_:didReceiveRemoteNotification:...) because your delegate has no willPresent
     public var configuration: PushFireConfiguration { get }  // the config this instance was built with
 }
 
@@ -125,7 +126,7 @@ public struct PushFireConfiguration: Sendable {
     public let registerWithoutPrompt: Bool  // default false, provisional auth when true and requestNotificationPermission is false
     public let userDefaultsSuiteName: String?  // default nil; set for app-group sharing with a Notification Service Extension
     public let appGroup: String?  // default nil; App Group shared with the Notification Service Extension, for delivery receipts
-    public let trackNotificationOpens: Bool  // default true; a proxy in front of the UNUserNotificationCenter delegate records every tap
+    public let trackNotificationOpens: Bool  // default true; a proxy in front of the UNUserNotificationCenter delegate records every tap and every foreground push (delivered)
     public init(apiKey: String, baseURL: URL = ..., enableLogging: Bool = false, timeout: TimeInterval = 30, requestNotificationPermission: Bool = true, registerWithoutPrompt: Bool = false, userDefaultsSuiteName: String? = nil, appGroup: String? = nil, trackNotificationOpens: Bool = true)
     public func validate() throws
 }
@@ -392,8 +393,19 @@ func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive respo
 ## Push receipts (delivered and opened)
 
 - `opened`: recorded automatically for each tap (see above), or by `PushFire.notificationOpened(from:)`.
-- `delivered`: needs a Notification Service Extension. PushFire sends every push with
-  `mutable-content: 1`. Setup:
+- `delivered`, app in the foreground: recorded automatically by the same proxy from the app
+  delegate's `willPresent` (only when the app's delegate implements `willPresent`; the proxy
+  mirrors it so iOS keeps falling back to `application(_:didReceiveRemoteNotification:...)`).
+  The app's delegate still runs and picks the presentation options. For a foreground push when
+  the app's delegate has no `willPresent`, call `PushFire.notificationReceived(userInfo:)` in
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`. Static, returns at
+  once, never throws, safe before `configure`. Ignores a push without `pf_mid`. It also counts
+  a data push; PushFire sends none today (the backend never sets `content-available`).
+- One `delivered` per message: in-process dedupe, plus, with `appGroup` set, a claim list in
+  the App Group (`pushfire_delivered_message_ids`) shared with the extension. The extension
+  runs before iOS shows the push, so it claims first and the app skips.
+- `delivered`, app in the background or closed: needs a Notification Service Extension.
+  PushFire sends every push with `mutable-content: 1`. Setup:
   1. App Groups capability on the app and the extension, same group.
   2. `PushFireConfiguration(apiKey: ..., appGroup: "group.com.example.app")` in the app.
   3. Extension target depends on `PushFireNotificationExtension`, and either:

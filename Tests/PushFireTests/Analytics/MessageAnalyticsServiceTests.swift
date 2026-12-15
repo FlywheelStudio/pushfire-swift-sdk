@@ -387,3 +387,62 @@ private func sentEvents(_ transport: FakeTransport, at index: Int) async throws 
     #expect(store.string(forKey: StorageKey.messageEventQueue) == nil)
     #expect(store.string(forKey: StorageKey.reportedCapabilities) == nil)
 }
+
+// MARK: - Foreground delivered
+
+@Test func aForegroundDeliveryRecordedOfflineIsSentOnTheNextFlush() async throws {
+    let transport = FakeTransport(responses: [.failure(503, "{}"), .ok("{}")])
+    let service = makeService(transport: transport)
+
+    await service.record([event("pfm_fg_off", .delivered)])
+    #expect(await service.pendingEvents.map(\.messageId) == ["pfm_fg_off"])
+
+    // The next return to the foreground.
+    await service.flush()
+
+    #expect(await transport.recorded.count == 2)
+    let events = try await sentEvents(transport, at: 1)
+    #expect(events.map { $0["type"] as? String } == ["delivered"])
+    #expect(await service.pendingEvents.isEmpty)
+}
+
+@Test func featureDisabledStopsForegroundDeliveries() async throws {
+    let transport = FakeTransport(response: .failure(403, featureDisabledBody))
+    let service = makeService(transport: transport)
+
+    await service.record([event("pfm_fg_1", .delivered)])
+    await service.record([event("pfm_fg_2", .delivered)])
+    await service.flush()
+
+    #expect(await transport.recorded.count == 1)
+    #expect(await service.pendingEvents.isEmpty)
+}
+
+@Test func aDeliveryTheExtensionClaimedIsNotSentByTheApp() async throws {
+    let suite = "pushfire.tests.\(UUID().uuidString)"
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let shared = try #require(ExtensionSharedStorage(appGroup: suite))
+    #expect(shared.claimDelivery(of: "pfm_fg_nse"))
+    let transport = FakeTransport(responses: [.ok("{}")])
+    let service = makeService(transport: transport, sharedStorage: shared)
+
+    await service.record([event("pfm_fg_nse", .delivered)])
+    // An open of the same message is a different receipt and still goes out.
+    await service.record([event("pfm_fg_nse", .opened)])
+
+    #expect(await transport.recorded.count == 1)
+    let events = try await sentEvents(transport, at: 0)
+    #expect(events.map { $0["type"] as? String } == ["opened"])
+}
+
+@Test func theAppClaimsItsForegroundDeliveryForTheExtension() async throws {
+    let suite = "pushfire.tests.\(UUID().uuidString)"
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let shared = try #require(ExtensionSharedStorage(appGroup: suite))
+    let service = makeService(
+        transport: FakeTransport(responses: [.ok("{}")]), sharedStorage: shared)
+
+    await service.record([event("pfm_fg_app", .delivered)])
+
+    #expect(!shared.claimDelivery(of: "pfm_fg_app"))
+}

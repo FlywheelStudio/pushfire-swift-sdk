@@ -152,6 +152,12 @@ public enum PushFireDelivery {
             let target = DeliveryReporter.target(
                 apiKey: apiKey, baseURL: baseURL, storage: storage)
         else { return nil }
+        guard !session.isDisabled else { return .skipped }
+        // The app reports `delivered` for a push it receives in the foreground. Whichever
+        // process claims the message first reports it.
+        if let storage, !storage.claimDelivery(of: messageId) {
+            return .alreadyReported
+        }
 
         let event = MessageEvent(
             messageId: messageId,

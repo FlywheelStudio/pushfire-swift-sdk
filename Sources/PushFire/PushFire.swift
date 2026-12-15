@@ -103,6 +103,7 @@ public final class PushFire: Sendable {
             Self.configureTask = nil
             Self.instance = nil
             Self.openedMessageIds.removeAll()
+            Self.deliveredMessageIds.removeAll()
             return existing
         }
 
@@ -453,6 +454,36 @@ public final class PushFire: Sendable {
         )
     }
 
+    // MARK: - Push delivery
+
+    /// Reports `delivered` for a push your app received. Returns at once and never throws.
+    ///
+    /// You rarely need it. With `PushFireConfiguration.trackNotificationOpens` on (the
+    /// default), the SDK already reports every push iOS shows in the foreground through
+    /// your `userNotificationCenter(_:willPresent:withCompletionHandler:)`. When your
+    /// notification delegate has no `willPresent`, iOS sends a foreground push to
+    /// `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` instead: call it
+    /// there. It also counts a data push, should you send one (PushFire does not send data
+    /// pushes today):
+    ///
+    /// ```swift
+    /// func application(
+    ///     _ application: UIApplication,
+    ///     didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+    /// ) async -> UIBackgroundFetchResult {
+    ///     PushFire.notificationReceived(userInfo: userInfo)
+    ///     return .noData
+    /// }
+    /// ```
+    ///
+    /// Each message is reported delivered one time: a second call for the same push, and a
+    /// push the Notification Service Extension already reported (with the same
+    /// `PushFireConfiguration.appGroup`), send nothing. Safe to call before `configure`
+    /// completes. Does nothing for a push PushFire did not send (no `pf_mid`).
+    public static func notificationReceived(userInfo: [AnyHashable: Any]) {
+        recordMessageEvent(.delivered, userInfo: userInfo)
+    }
+
     // MARK: - Push receipts
 
     /// Puts the tap proxy in front of the app's notification delegate. On the main thread
@@ -472,9 +503,16 @@ public final class PushFire: Sendable {
     /// tap proxy and the app's own `notificationOpened(from:)` call: count it once.
     nonisolated(unsafe) private static var openedMessageIds = Set<String>()
 
-    /// Forgets the opened message ids. For tests.
+    /// Message ids already recorded as delivered in this process. One push can reach both
+    /// the proxy's `willPresent` and the app's own `notificationReceived(userInfo:)` call.
+    nonisolated(unsafe) private static var deliveredMessageIds = Set<String>()
+
+    /// Forgets the opened and delivered message ids. For tests.
     static func resetOpenedMessageIds() {
-        lock.withLock { openedMessageIds.removeAll() }
+        lock.withLock {
+            openedMessageIds.removeAll()
+            deliveredMessageIds.removeAll()
+        }
     }
 
     /// Events handled before `configure` completed. A tap that starts the app reaches the
@@ -509,8 +547,11 @@ public final class PushFire: Sendable {
             origin: .app
         )
         let (configured, isDuplicate) = lock.withLock { () -> (PushFire?, Bool) in
-            if type == .opened, !openedMessageIds.insert(messageId).inserted {
-                return (nil, true)
+            switch type {
+            case .opened:
+                if !openedMessageIds.insert(messageId).inserted { return (nil, true) }
+            case .delivered:
+                if !deliveredMessageIds.insert(messageId).inserted { return (nil, true) }
             }
             if let instance = Self.instance { return (instance, false) }
             eventsBeforeConfigure.append(event)

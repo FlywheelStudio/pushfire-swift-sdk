@@ -4,7 +4,7 @@
 
 | Feature | Step | WIP |
 | --- | --- | --- |
-| — | — | — |
+| Foreground delivered receipts, branch `feature/foreground-delivered-receipts`, PR to `dev` | In review | [features/push-taps-and-receipts.md](features/push-taps-and-receipts.md) |
 
 ## Completed
 
@@ -20,6 +20,7 @@
 ## Open questions for Erik
 
 - None. The 409 question is decided: option A, decision [005](decisions/005-device-token-exists-adopt-the-device.md).
+- A foreground push in an app whose notification delegate has no `willPresent` goes to the app delegate and needs `PushFire.notificationReceived(userInfo:)` there. Counting it with no app code would need swizzling the app delegate, which decision 006 rejected. Keep the explicit call?
 
 ## Backlog
 
