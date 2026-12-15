@@ -128,11 +128,13 @@ struct PushFireLogger: Sendable {
     }
 
     func apiRequest(method: String, url: String, body: Data?) {
+        guard enabled else { return }
         let bodyText = body.flatMap { String(data: $0, encoding: .utf8) } ?? "<empty>"
         write(.debug, "→ \(method) \(url) \(bodyText, privacy: .private)", nil)
     }
 
     func apiResponse(method: String, url: String, statusCode: Int, body: Data) {
+        guard enabled else { return }
         let bodyText = String(data: body, encoding: .utf8) ?? "<binary>"
         write(.debug, "← \(method) \(url) [\(statusCode)] \(bodyText, privacy: .private)", nil)
     }
