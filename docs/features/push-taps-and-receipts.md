@@ -1,6 +1,6 @@
 # Push taps and receipts
 
-Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend contract:
+Version 0.5.0 (foreground delivered: 0.6.0). Issue #15 (tap callback). Backend contract:
 `track-message-events` (backend decision 049, `docs/features/push-analytics.md`), push link
 (backend decision 051, PR #253). Ported from the uncommitted draft in
 `~/Developer/PushFire/sdks/swift-push-analytics`.
@@ -18,7 +18,7 @@ Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend 
    a Notification Service Extension: subclass `PushFireNotificationService`, or call
    `PushFireDelivery.reportDelivery(of:appGroup:apiKey:baseURL:timeout:completion:)` (an `async`
    form exists for async code; a `Task` in `didReceive` does not compile in Swift 6).
-4. **Foreground delivered receipt** (Unreleased, after 0.5.0). Matches the Flutter SDK, which
+4. **Foreground delivered receipt** (0.6.0). Matches the Flutter SDK, which
    reports `delivered` from `FirebaseMessaging.onMessage`. The proxy's `willPresent` records
    `delivered` (origin `app`) for a push with `pf_mid`, then forwards to the app's delegate.
    `PushFire.notificationReceived(userInfo:)` does the same for a foreground push that iOS

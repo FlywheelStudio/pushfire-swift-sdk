@@ -1,6 +1,6 @@
 # Tag calls by tag key
 
-Version 0.5.0 (PR to `dev`, release pending). Issue #18, decision
+Version 0.5.0, released. Issue #18, decision
 [003](../decisions/003-tag-calls-accept-tag-key.md).
 
 ## What it does
