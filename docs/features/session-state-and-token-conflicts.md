@@ -1,6 +1,6 @@
 # Session state races and push token conflicts
 
-Version 0.5.0 (PR to `dev`, release pending). Covers issue #16 (state races) and the
+Version 0.5.0, released. Covers issue #16 (state races) and the
 `409 device_token_exists` recovery, decision [005](../decisions/005-device-token-exists-adopt-the-device.md)
 (option A, Erik, 2026-12-07). Ports the React Native and Android beta fixes.
 

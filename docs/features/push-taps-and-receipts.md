@@ -1,6 +1,6 @@
 # Push taps and receipts
 
-Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend contract:
+Version 0.5.0 (foreground delivered: 0.6.0). Issue #15 (tap callback). Backend contract:
 `track-message-events` (backend decision 049, `docs/features/push-analytics.md`), push link
 (backend decision 051, PR #253). Ported from the uncommitted draft in
 `~/Developer/PushFire/sdks/swift-push-analytics`.

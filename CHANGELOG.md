@@ -25,6 +25,16 @@
   dropped it, and the backend login could rename or delete the old subscriber that the device
   was still linked to.
 
+### Changed
+
+- `reset()` now waits for a login or logout in progress before it clears local data. A logout
+  that failed and was saved for retry survives `reset()` and is still sent, so the server
+  unlinks the old subscriber from the device.
+- With logging on, a line that holds private values is written as the redacted text, then
+  ` | `, then the full text marked private. Tools that parse SDK log lines see this new format.
+- A login with a saved logout first waits for that one logout request, so it can take up to one
+  extra request timeout while offline.
+
 ## 0.5.0 - 2026-12-08
 
 ### Added
