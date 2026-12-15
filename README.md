@@ -115,9 +115,11 @@ PushFire console.
 > binary and use it to send pushes to every subscriber and to read or delete subscriber data.
 > Use the secret key only on your server.
 
-`enableLogging` is meant for development. It writes subscriber external ids, subscriber ids,
-and device ids to the unified system log at `os.Logger`'s `.public` privacy level (request and
-response bodies are logged at `.private`). Leave it off in release builds.
+`enableLogging` is meant for development. It writes PushFire subscriber ids and device ids to
+the unified system log at `os.Logger`'s `.public` privacy level. External ids, auth user ids, tag
+keys and values, and request and response bodies are logged at `.private`, which the system
+shows as `<private>`. The push token and identity hash never appear at `.public`. Leave it off
+in release builds.
 
 `PushFire.shared` throws `PushFireError.notInitialized` until `configure` completes, so
 calls read `try await PushFire.shared.login(...)`. A single `try` covers both the
