@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Logs no longer show the external id, the user id from an auth provider or tag keys in
+  public. They are logged as private values, which the system shows as `<private>`.
+- `reset()` now also removes a failed logout kept in the Keychain, so nothing is sent for the
+  old session after a reset.
+- A `login` after a failed logout now sends that logout first, then logs in. Before, the login
+  dropped it, and the backend login could rename or delete the old subscriber that the device
+  was still linked to.
+
 ## 0.5.0 - 2026-12-08
 
 ### Added

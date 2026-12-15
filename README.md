@@ -599,7 +599,7 @@ The SDK keeps the device registered without app code:
   not change the new session.
 - **Failed logout.** If `logout()` fails with a network error, 408, 429 or 5xx, the SDK still
   clears the local session and throws. It keeps the request in the Keychain and sends it again
-  on launch and on foreground, until it succeeds or a new `login` replaces it.
+  on launch, on foreground and before the next `login`, until it succeeds. `reset()` removes it.
 - **First registration.** If the first `register-device` fails, the SDK tries again when the
   app comes to the foreground.
 

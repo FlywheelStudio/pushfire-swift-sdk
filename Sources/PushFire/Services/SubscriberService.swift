@@ -115,13 +115,21 @@ actor SubscriberService {
         phone: String?,
         metadata: [String: JSONValue]?
     ) async throws -> Subscriber {
-        logger.info("Starting subscriber login: \(externalId)")
+        logger.info("Starting subscriber login: \(externalId, privacy: .private)")
         generation += 1
         defer { generation += 1 }
 
         // A register-device call in flight could answer with the subscriber from before
         // this login and clear the new session. Wait for it (issue #16, case 1).
         await deviceService.waitForRegistration()
+
+        // A logout that failed earlier goes out first, so the old subscriber leaves the
+        // device before login-subscriber. The backend login treats the device's current
+        // subscriber as anonymous, so a login over it renames or deletes that subscriber.
+        // The login goes on whatever the result.
+        if let pending = loadPendingLogout() {
+            await sendPendingLogout(pending)
+        }
 
         let hash = passedHash ?? storedIdentityHash(for: externalId)
 
@@ -302,6 +310,12 @@ actor SubscriberService {
             secureStore.remove(forKey: SecureStorageKey.pendingLogout)
             return
         }
+        await sendPendingLogout(pending)
+    }
+
+    /// Sends a saved logout once. Removes it on success and on an error a retry cannot fix;
+    /// keeps it on a transient error.
+    private func sendPendingLogout(_ pending: PendingLogout) async {
         do {
             try await sendLogout(pending)
             secureStore.remove(forKey: SecureStorageKey.pendingLogout)
@@ -472,7 +486,9 @@ actor SubscriberService {
     private func loginAgain(_ current: Subscriber, on deviceId: String) async -> AdoptionOutcome {
         generation += 1
         defer { generation += 1 }
-        logger.info("Logging \(current.externalId) in again on the adopted device \(deviceId)")
+        logger.info(
+            "Logging \(current.externalId, privacy: .private) in again on the adopted device "
+                + "\(deviceId)")
         do {
             // The external id only: the server keeps the profile it has.
             let response: IdentifierResponse = try await apiClient.send(
@@ -560,7 +576,7 @@ actor SubscriberService {
             )
         }
         storeIdentity(IdentityCredential(externalId: externalId, hash: hash))
-        logger.info("Identity hash stored for \(externalId)")
+        logger.info("Identity hash stored for \(externalId, privacy: .private)")
     }
 
     /// The stored identity hash, if it was issued for `externalId`.
@@ -631,9 +647,10 @@ actor SubscriberService {
     ///
     /// Unlike `logout()`, this does not require a logged-in subscriber (a non-nil
     /// `id`) — it exists so `PushFireCore.reset()` can unconditionally wipe local
-    /// state, including a stored subscriber whose `id` is nil.
+    /// state, including a stored subscriber whose `id` is nil, and a saved logout.
     func clearLocalData() {
         clear()
+        secureStore.remove(forKey: SecureStorageKey.pendingLogout)
     }
 
     /// Persists a subscriber locally.

@@ -78,6 +78,15 @@ private func identity(_ externalId: String, _ hash: String) -> String {
         encoding: .utf8)!
 }
 
+/// Fails every request the way `URLSession` does.
+private struct ThrowingTransport: HTTPTransport {
+    let error: any Error
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        throw error
+    }
+}
+
 private func pending(_ secureStore: FakeSecureStore) -> PendingLogout? {
     secureStore.string(forKey: SecureStorageKey.pendingLogout).flatMap {
         try? JSONDecoder().decode(PendingLogout.self, from: Data($0.utf8))
@@ -117,19 +126,93 @@ private func pending(_ secureStore: FakeSecureStore) -> PendingLogout? {
         #expect(await services.subscribers.subscriberId() == "sub_1")
     }
 
+    @Test func logoutWaitsForARegistrationInFlight() async throws {
+        let transport = GatedTransport(
+            [
+                "register-device": [.ok(#"{"deviceId":"dev_1","subscriberId":"sub_1"}"#)],
+                "logout-subscriber": [.ok(#"{"subscriberId":"sub_anon"}"#)],
+            ],
+            holdFirst: "register-device"
+        )
+        let store = loggedInStore()
+        store.remove(forKey: StorageKey.lastRegisteredAt)
+        let services = await makeServices(transport: transport, store: store)
+
+        let registration = Task { try await services.devices.registerDevice() }
+        #expect(await waitUntil { await transport.isHolding })
+
+        let logout = Task { try await services.subscribers.logout() }
+        // The logout must not go out while the registration is in flight.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        #expect(await transport.paths == ["register-device"])
+
+        await transport.release()
+        _ = try await registration.value
+        try await logout.value
+
+        #expect(await transport.paths == ["register-device", "logout-subscriber"])
+        #expect(await services.subscribers.subscriberId() == nil)
+    }
+
     @Test func aReplyFromBeforeALoginDoesNotClearTheNewSession() async throws {
-        let transport = FakeTransport(response: .ok(#"{"subscriberId":"sub_1"}"#))
-        let services = await makeServices(transport: transport, store: loggedInStore())
+        // A daily re-register is in flight when user_1 logs in again. Its reply names an
+        // anonymous subscriber. Handled as current, it would clear the cached subscriber and
+        // the stored hash, and the login would go out without the hash.
+        let transport = GatedTransport(
+            [
+                "register-device": [.ok(#"{"deviceId":"dev_1","subscriberId":"sub_anon"}"#)],
+                "login-subscriber": [.ok(#"{"subscriberId":"sub_1"}"#)],
+            ],
+            holdFirst: "register-device"
+        )
+        let store = loggedInStore()
+        store.remove(forKey: StorageKey.lastRegisteredAt)
+        let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)])
+        let services = await makeServices(
+            transport: transport, store: store, secureStore: secureStore)
+
+        let registration = Task { try await services.devices.registerDevice() }
+        #expect(await waitUntil { await transport.isHolding })
         let before = await services.subscribers.currentGeneration()
 
+        let login = Task {
+            try await services.subscribers.login(
+                externalId: "user_1", name: nil, email: nil, phone: nil, metadata: nil)
+        }
+        // The login has started: the reply in flight now belongs to an older session.
+        #expect(await waitUntil { await services.subscribers.currentGeneration() != before })
+        await transport.release()
+        _ = try await registration.value
+        let subscriber = try await login.value
+
+        try #require(await transport.paths == ["register-device", "login-subscriber"])
+        let loginRequest = await transport.recorded[1]
+        #expect(loginRequest.value(forHTTPHeaderField: APIClient.identityHashHeader) == hashA)
+        #expect(subscriber.id == "sub_1")
+        #expect(await services.subscribers.subscriberId() == "sub_1")
+        #expect(await services.subscribers.storedIdentityHash(for: "user_1") == hashA)
+    }
+
+    @Test func onlyAReplyFromTheCurrentGenerationIsUsed() async throws {
+        // Every generation older than the current one is stale, not only the one before.
+        let services = await makeServices(
+            transport: FakeTransport(response: .ok(#"{"subscriberId":"sub_1"}"#)),
+            store: loggedInStore())
+        let start = await services.subscribers.currentGeneration()
         _ = try await services.subscribers.login(
             externalId: "user_1", name: nil, email: nil, phone: nil, metadata: nil)
+        let afterLogin = await services.subscribers.currentGeneration()
+        #expect(afterLogin > start)
 
-        // The anonymous subscriber of a register request sent before the login.
-        let cleared = await services.subscribers.handleRegisteredSubscriber(
-            "sub_anon", requestGeneration: before)
-        #expect(!cleared)
+        for generation in [start, afterLogin - 1, afterLogin + 1] {
+            let cleared = await services.subscribers.handleRegisteredSubscriber(
+                "sub_anon", requestGeneration: generation)
+            #expect(!cleared, "generation \(generation) is not the current one")
+        }
         #expect(await services.subscribers.subscriberId() == "sub_1")
+        #expect(
+            await services.subscribers.handleRegisteredSubscriber(
+                "sub_anon", requestGeneration: afterLogin))
     }
 
     @Test func aReplyFromTheCurrentSessionStillClearsAStaleSubscriber() async throws {
@@ -237,8 +320,47 @@ private func pending(_ secureStore: FakeSecureStore) -> PendingLogout? {
         #expect(pending(secureStore) == nil)
     }
 
-    @Test func aLoginDropsAPendingLogout() async throws {
-        let transport = FakeTransport(response: .ok(#"{"subscriberId":"sub_2"}"#))
+    @Test func aLoginSendsAPendingLogoutFirst() async throws {
+        // The backend login treats the device's current subscriber as anonymous, so a login
+        // over an unconfirmed logout would rename or delete that subscriber.
+        let transport = FakeTransport(
+            responses: [.ok(#"{"subscriberId":"sub_anon"}"#), .ok(#"{"subscriberId":"sub_2"}"#)])
+        let secureStore = FakeSecureStore()
+        secureStore.setString(
+            String(
+                data: try JSONEncoder().encode(
+                    PendingLogout(deviceId: "dev_1", subscriberId: "sub_1", hash: hashA)),
+                encoding: .utf8)!,
+            forKey: SecureStorageKey.pendingLogout)
+        let store = dueStore()
+        store.setString(recentRegistration, forKey: StorageKey.lastRegisteredAt)
+        let services = await makeServices(
+            transport: transport, store: store, secureStore: secureStore)
+
+        let subscriber = try await services.subscribers.login(
+            externalId: "user_2", name: nil, email: nil, phone: nil, metadata: nil)
+
+        let recorded = await transport.recorded
+        try #require(
+            recorded.map { $0.url?.lastPathComponent } == ["logout-subscriber", "login-subscriber"])
+        #expect(recorded[0].value(forHTTPHeaderField: APIClient.identityHashHeader) == hashA)
+        let logout = try await transport.requestData(at: 0)
+        #expect(logout["deviceId"] as? String == "dev_1")
+        #expect(logout["subscriberId"] as? String == "sub_1")
+        // The old hash does not go with the new user's login.
+        #expect(recorded[1].value(forHTTPHeaderField: APIClient.identityHashHeader) == nil)
+        #expect(subscriber.id == "sub_2")
+        #expect(pending(secureStore) == nil)
+
+        await services.subscribers.retryPendingLogout()
+        #expect(await transport.recorded.count == 2)
+    }
+
+    @Test func aLoginGoesOnWhenThePendingLogoutFailsAgain() async throws {
+        let transport = FakeTransport(
+            responses: [
+                .failure(503, #"{"error":"unavailable"}"#), .ok(#"{"subscriberId":"sub_2"}"#),
+            ])
         let secureStore = FakeSecureStore()
         secureStore.setString(
             #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#, forKey: SecureStorageKey.pendingLogout)
@@ -247,12 +369,49 @@ private func pending(_ secureStore: FakeSecureStore) -> PendingLogout? {
         let services = await makeServices(
             transport: transport, store: store, secureStore: secureStore)
 
-        _ = try await services.subscribers.login(
+        let subscriber = try await services.subscribers.login(
             externalId: "user_2", name: nil, email: nil, phone: nil, metadata: nil)
-        await services.subscribers.retryPendingLogout()
 
+        #expect(
+            await transport.recorded.map { $0.url?.lastPathComponent }
+                == ["logout-subscriber", "login-subscriber"])
+        #expect(subscriber.id == "sub_2")
+        // The device belongs to the new subscriber now.
         #expect(pending(secureStore) == nil)
-        #expect(await transport.recorded.count == 1)
+    }
+
+    @Test func aFailedLoginKeepsAPendingLogoutThatFailedAgain() async throws {
+        let transport = FakeTransport(
+            responses: [
+                .failure(503, #"{"error":"unavailable"}"#),
+                .failure(503, #"{"error":"unavailable"}"#),
+            ])
+        let secureStore = FakeSecureStore()
+        secureStore.setString(
+            #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#, forKey: SecureStorageKey.pendingLogout)
+        let store = dueStore()
+        store.setString(recentRegistration, forKey: StorageKey.lastRegisteredAt)
+        let services = await makeServices(
+            transport: transport, store: store, secureStore: secureStore)
+
+        await #expect(throws: PushFireError.self) {
+            try await services.subscribers.login(
+                externalId: "user_2", name: nil, email: nil, phone: nil, metadata: nil)
+        }
+
+        #expect(await services.subscribers.pendingLogoutSubscriberId() == "sub_1")
+    }
+
+    @Test func aTimedOutLogoutIsSavedForARetry() async throws {
+        let secureStore = FakeSecureStore()
+        let services = await makeServices(
+            transport: ThrowingTransport(error: URLError(.timedOut)), store: loggedInStore(),
+            secureStore: secureStore)
+
+        await #expect(throws: PushFireError.self) { try await services.subscribers.logout() }
+
+        #expect(await services.subscribers.subscriberId() == nil)
+        #expect(pending(secureStore)?.subscriberId == "sub_1")
     }
 
     @Test func aRegisterReplyForAnotherSubscriberDropsAPendingLogout() async throws {
@@ -343,6 +502,89 @@ private func makeCore(
         await core.shutdown()
     }
 
+    @Test func foregroundSendsAPendingLogoutAgain() async throws {
+        let store = loggedInStore()
+        store.remove(forKey: StorageKey.subscriberId)
+        store.remove(forKey: StorageKey.subscriberData)
+        store.setString(recentRegistration, forKey: StorageKey.lastDeviceActivityAt)
+        let secureStore = FakeSecureStore()
+        secureStore.setString(
+            #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#, forKey: SecureStorageKey.pendingLogout)
+        let transport = FakeTransport(
+            responses: [
+                .failure(503, #"{"error":"unavailable"}"#), .ok(#"{"subscriberId":"sub_n"}"#),
+            ])
+        let lifecycle = FakeLifecycleObserver()
+        let core = makeCore(
+            transport: transport, store: store, secureStore: secureStore, lifecycle: lifecycle)
+
+        // The retry on start fails and keeps the logout.
+        await core.start()
+        #expect(await waitUntil { await transport.recorded.count == 1 })
+        #expect(pending(secureStore) != nil)
+
+        lifecycle.emitDidBecomeActive()
+
+        #expect(await waitUntil { pending(secureStore) == nil })
+        let paths = await transport.recorded.map { $0.url?.lastPathComponent }
+        #expect(paths == ["logout-subscriber", "logout-subscriber"])
+        await core.shutdown()
+    }
+
+    @Test func aServerMoveClearsTheHashAndEmitsLoggedOut() async throws {
+        // The daily re-register is due, and the server now has another subscriber for the
+        // device (an erase, for example).
+        let store = loggedInStore()
+        store.remove(forKey: StorageKey.lastRegisteredAt)
+        let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)])
+        let transport = FakeTransport(
+            response: .ok(#"{"deviceId":"dev_1","subscriberId":"sub_other"}"#))
+        let core = makeCore(transport: transport, store: store, secureStore: secureStore)
+        let events = EventLog(await core.eventStream())
+
+        await core.start()
+
+        #expect(await waitUntil { await events.contains(.subscriberLoggedOut) })
+        #expect(await core.subscriberId() == nil)
+        #expect(await core.currentSubscriber() == nil)
+        #expect(secureStore.string(forKey: SecureStorageKey.identity) == nil)
+        await core.shutdown()
+    }
+
+    @Test func resetClearsAPendingLogout() async throws {
+        let secureStore = FakeSecureStore()
+        secureStore.setString(
+            #"{"deviceId":"dev_1","subscriberId":"sub_1"}"#, forKey: SecureStorageKey.pendingLogout)
+        let transport = FakeTransport(responses: [])
+        let core = makeCore(transport: transport, store: dueStore(), secureStore: secureStore)
+
+        try await core.reset()
+
+        #expect(pending(secureStore) == nil)
+        #expect(await transport.recorded.isEmpty)
+    }
+
+    @Test func resetWhenTheLogoutFailsStillClearsEverything() async throws {
+        let secureStore = FakeSecureStore([SecureStorageKey.identity: identity("user_1", hashA)])
+        let store = loggedInStore()
+        let transport = FakeTransport(response: .failure(503, #"{"error":"unavailable"}"#))
+        let core = makeCore(transport: transport, store: store, secureStore: secureStore)
+        let events = EventLog(await core.eventStream())
+
+        // The logout error does not reach the caller.
+        try await core.reset()
+
+        let paths = await transport.recorded.map { $0.url?.lastPathComponent }
+        #expect(paths == ["logout-subscriber"])
+        #expect(await waitUntil { await events.contains(.subscriberLoggedOut) })
+        #expect(await core.currentSubscriber() == nil)
+        #expect(await core.deviceId() == nil)
+        #expect(secureStore.string(forKey: SecureStorageKey.identity) == nil)
+        // The failed logout is not kept: a reset leaves nothing to send.
+        #expect(pending(secureStore) == nil)
+        await core.shutdown()
+    }
+
     @Test func foregroundRegistersWhenTheFirstRegistrationFailed() async throws {
         let transport = FakeTransport(
             responses: [
@@ -364,4 +606,19 @@ private func makeCore(
         #expect(paths == ["register-device", "register-device"])
         await core.shutdown()
     }
+}
+
+/// Collects the events of a stream in the background.
+private actor EventLog {
+    private var events: [PushFireEvent] = []
+
+    init(_ stream: AsyncStream<PushFireEvent>) {
+        Task { await self.consume(stream) }
+    }
+
+    private func consume(_ stream: AsyncStream<PushFireEvent>) async {
+        for await event in stream { events.append(event) }
+    }
+
+    func contains(_ event: PushFireEvent) -> Bool { events.contains(event) }
 }
