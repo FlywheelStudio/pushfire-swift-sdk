@@ -9,10 +9,12 @@ protocol NotificationDelegateHost: NSObject {
 
 extension UNUserNotificationCenter: NotificationDelegateHost {}
 
-/// Records an `opened` receipt for every notification tap, with no code in the app.
+/// Records an `opened` receipt for every notification tap, and a `delivered` receipt for
+/// every push iOS shows in the foreground, with no code in the app.
 ///
 /// It puts a `NotificationDelegateProxy` in front of the app's notification delegate. The
-/// proxy records the tap, then passes every call to the app's delegate unchanged. When the
+/// proxy records the tap or the foreground push, then passes every call to the app's
+/// delegate unchanged. When the
 /// app sets a new delegate later, the tracker puts the proxy back in front of it on the next
 /// main run loop turn. Turn it off with `PushFireConfiguration(trackNotificationOpens: false)`.
 ///
@@ -32,8 +34,11 @@ final class NotificationOpenTracker: NSObject {
     static let maximumRewraps = 20
     nonisolated(unsafe) private static var observerContext = 0
 
-    init(onTap: @escaping @Sendable (UNNotificationResponse) -> Void) {
-        self.proxy = NotificationDelegateProxy(onTap: onTap)
+    init(
+        onTap: @escaping @Sendable (UNNotificationResponse) -> Void,
+        onPresent: @escaping @Sendable (UNNotification) -> Void = { _ in }
+    ) {
+        self.proxy = NotificationDelegateProxy(onTap: onTap, onPresent: onPresent)
         super.init()
     }
 
@@ -41,9 +46,13 @@ final class NotificationOpenTracker: NSObject {
     /// nothing.
     static func installOnCurrentCenter() {
         guard installed == nil, Bundle.main.bundleIdentifier != nil else { return }
-        let tracker = NotificationOpenTracker(onTap: { response in
-            _ = PushFire.notificationOpened(from: response)
-        })
+        let tracker = NotificationOpenTracker(
+            onTap: { response in
+                _ = PushFire.notificationOpened(from: response)
+            },
+            onPresent: { notification in
+                PushFire.notificationReceived(userInfo: notification.request.content.userInfo)
+            })
         tracker.install(on: UNUserNotificationCenter.current())
         installed = tracker
     }
@@ -119,8 +128,12 @@ final class NotificationOpenTracker: NSObject {
 ///
 /// - `didReceive`: records the tap, then calls the app's method, or the completion handler
 ///   when the app has none.
+/// - `willPresent`: records the push as delivered, then calls the app's method.
 /// - `willPresent` and `openSettingsFor`: the proxy answers `responds(to:)` the way the app's
-///   delegate does, so iOS (and Firebase Messaging) see the same delegate as before.
+///   delegate does, so iOS (and Firebase Messaging) see the same delegate as before. When
+///   the app's delegate has no `willPresent`, iOS sends a foreground push to the app
+///   delegate's `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`
+///   instead, and the proxy must not take that path away.
 /// - Any other selector goes to the app's delegate.
 final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegate,
     @unchecked Sendable
@@ -128,9 +141,14 @@ final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegat
     /// The app's delegate. Weak, like `UNUserNotificationCenter.delegate`.
     weak var appDelegate: (any UNUserNotificationCenterDelegate)?
     private let onTap: @Sendable (UNNotificationResponse) -> Void
+    private let onPresent: @Sendable (UNNotification) -> Void
 
-    init(onTap: @escaping @Sendable (UNNotificationResponse) -> Void) {
+    init(
+        onTap: @escaping @Sendable (UNNotificationResponse) -> Void,
+        onPresent: @escaping @Sendable (UNNotification) -> Void = { _ in }
+    ) {
         self.onTap = onTap
+        self.onPresent = onPresent
         super.init()
     }
 
@@ -177,6 +195,7 @@ final class NotificationDelegateProxy: NSObject, UNUserNotificationCenterDelegat
         withCompletionHandler completionHandler:
             @escaping (UNNotificationPresentationOptions) -> Void
     ) {
+        onPresent(notification)
         if let appDelegate, appDelegate.responds(to: Self.willPresentSelector) {
             appDelegate.userNotificationCenter?(
                 center, willPresent: notification, withCompletionHandler: completionHandler)

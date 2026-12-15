@@ -60,4 +60,28 @@ package struct ExtensionSharedStorage: Sendable {
         defaults.removeObject(forKey: Self.pendingEventsKey)
         return MessageEventQueue(encoded: encoded).events
     }
+
+    // MARK: - Delivered message ids
+
+    package static let deliveredMessageIdsKey = "pushfire_delivered_message_ids"
+    /// The newest ids kept. A push is reported within seconds, so a short list is enough.
+    package static let deliveredMessageIdsCapacity = 100
+
+    /// Claims the `delivered` receipt of a message for this process. Returns false when
+    /// the app or the extension already claimed it, so each message is reported delivered
+    /// one time.
+    ///
+    /// The extension runs before iOS shows the push, so for a push shown in the foreground
+    /// the extension claims first and the app skips. Not atomic across processes: in a
+    /// rare race both send, and the backend keeps the first receipt.
+    package func claimDelivery(of messageId: String) -> Bool {
+        var ids = defaults.stringArray(forKey: Self.deliveredMessageIdsKey) ?? []
+        guard !ids.contains(messageId) else { return false }
+        ids.append(messageId)
+        if ids.count > Self.deliveredMessageIdsCapacity {
+            ids.removeFirst(ids.count - Self.deliveredMessageIdsCapacity)
+        }
+        defaults.set(ids, forKey: Self.deliveredMessageIdsKey)
+        return true
+    }
 }
