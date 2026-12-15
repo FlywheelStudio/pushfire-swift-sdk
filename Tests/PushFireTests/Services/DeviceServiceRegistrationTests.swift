@@ -217,24 +217,40 @@ private func makeService(
 }
 
 @Test func concurrentRegisterDeviceCoalescesIntoOneRequest() async throws {
-    // Only one response is queued: if the in-flight guard failed to coalesce, the
-    // second concurrent call would consume a second request and throw
-    // "FakeTransport ran out of queued responses" rather than returning dev_1.
-    let transport = FakeTransport(response: .ok(#"{"id":"dev_1"}"#))
-    let store = FakeStore()
-    let service = makeService(transport: transport, store: store)
+    // The first register-device is held. Every caller that arrives meanwhile must wait for
+    // it. A broken single flight sends its own requests, which pass the gate at once, so
+    // the count goes above one before the release.
+    let callers = 8
+    let transport = GatedTransport(
+        ["register-device": Array(repeating: .ok(#"{"id":"dev_1"}"#), count: callers)],
+        holdFirst: "register-device"
+    )
+    let tokens = FakeTokenProvider()
+    let config = PushFireConfiguration(apiKey: "k", requestNotificationPermission: false)
+    let service = DeviceService(
+        apiClient: APIClient(
+            config: config, transport: transport, logger: PushFireLogger(enabled: false)),
+        config: config,
+        store: FakeStore(),
+        deviceInfo: FakeDeviceInfoProvider(),
+        permissions: FakePermissionProvider(status: .authorized),
+        tokens: tokens,
+        logger: PushFireLogger(enabled: false),
+        apnsPollInterval: .milliseconds(1),
+        apnsPollAttempts: 2
+    )
 
-    async let first = service.registerDevice()
-    async let second = service.registerDevice()
+    let calls = (0..<callers).map { _ in Task { try await service.registerDevice() } }
+    #expect(await waitUntil { await transport.isHolding })
+    try await Task.sleep(nanoseconds: 100_000_000)
+    #expect(await transport.recorded.count == 1)
+    #expect(tokens.fcmCallCount == 1)
 
-    let (firstDevice, secondDevice) = try await (first, second)
-
-    #expect(firstDevice?.id == "dev_1")
-    #expect(secondDevice?.id == "dev_1")
-
-    let recorded = await transport.recorded
-    #expect(recorded.count == 1)
-    #expect(recorded[0].url?.lastPathComponent == "register-device")
+    await transport.release()
+    for call in calls {
+        #expect(try await call.value?.id == "dev_1")
+    }
+    #expect(await transport.paths == ["register-device"])
 }
 
 @Test func clearDeviceDataRemovesAllDeviceKeys() async throws {

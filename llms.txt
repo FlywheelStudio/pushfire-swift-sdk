@@ -460,7 +460,7 @@ classify these 404s.
 - `login` and `logout` run one at a time and wait for a registration in flight; a late
   `register-device` reply does not change the new session.
 - A `logout()` that fails with a network error, 408, 429 or 5xx clears the local session, throws,
-  and is sent again on launch and foreground (kept in the Keychain).
+  and is sent again on launch, on foreground and before the next `login` (kept in the Keychain).
 - A failed first registration is tried again on foreground.
 
 ## Optimal delivery (automatic, no code needed)

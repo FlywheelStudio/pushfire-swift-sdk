@@ -144,7 +144,7 @@ actor TagService {
             throw PushFireError.configuration("A tag key must be 1 to 64 characters")
         }
 
-        logger.info("\(endpoint.rawValue): \(tag.label)")
+        logger.info("\(endpoint.rawValue): \(tag.label, privacy: .private)")
 
         try await apiClient.send(
             endpoint,

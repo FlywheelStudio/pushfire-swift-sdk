@@ -45,9 +45,10 @@ actor PushFireCore {
         // used while a test could only pin the other one, so the poll window could drift
         // back with the suite still green.
         apnsPollInterval: PollInterval = DeviceService.defaultAPNSPollInterval,
-        apnsPollAttempts: Int = DeviceService.defaultAPNSPollAttempts
+        apnsPollAttempts: Int = DeviceService.defaultAPNSPollAttempts,
+        logSink: any LogSink = OSLogSink()
     ) {
-        let logger = PushFireLogger(enabled: config.enableLogging)
+        let logger = PushFireLogger(enabled: config.enableLogging, sink: logSink)
         let apiClient = APIClient(config: config, transport: transport, logger: logger)
 
         self.config = config
@@ -302,7 +303,8 @@ actor PushFireCore {
         case .signedIn(let user):
             let current = await subscriberService.currentSubscriber()
             if current?.externalId == user.id {
-                logger.info("Already logged in as \(user.id) - skipping auto-login")
+                logger.info(
+                    "Already logged in as \(user.id, privacy: .private) - skipping auto-login")
                 return
             }
             // No identity hash here: login sends the hash stored for user.id, if the

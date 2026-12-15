@@ -201,7 +201,7 @@ open class PushFireNotificationService: UNNotificationServiceExtension {
     ///
     /// The default reads the `PushFireAppGroup` key of the extension's Info.plist.
     open var appGroup: String? {
-        Bundle.main.object(forInfoDictionaryKey: Self.appGroupInfoPlistKey) as? String
+        infoBundle.object(forInfoDictionaryKey: Self.appGroupInfoPlistKey) as? String
     }
 
     /// The PushFire public key. Override it when the extension has no App Group. A value
@@ -219,6 +219,7 @@ open class PushFireNotificationService: UNNotificationServiceExtension {
     var transport: any DeliveryTransport = URLSessionDeliveryTransport()
     var storageOverride: ExtensionSharedStorage?
     var session: DeliverySession = .shared
+    var infoBundle: Bundle = .main
 
     private let delivery = PendingDelivery()
 
