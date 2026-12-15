@@ -616,9 +616,9 @@ on. The SDK sends the receipts to `track-message-events`.
 - **Delivered, app in the foreground.** The SDK records it for each push iOS shows through
   your `userNotificationCenter(_:willPresent:withCompletionHandler:)`, with no app code (same
   proxy and same `trackNotificationOpens` switch as taps). Your delegate still decides how the
-  push is shown. For a data (silent) push, and for a foreground push when your delegate has no
-  `willPresent`, call `PushFire.notificationReceived(userInfo:)` in
-  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` (see below).
+  push is shown. When your delegate has no `willPresent`, iOS sends a foreground push to
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` instead: call
+  `PushFire.notificationReceived(userInfo:)` there (see below).
 - **Delivered, app in the background or closed.** iOS runs no app code when a push arrives, so
   the receipt comes from a Notification Service Extension. PushFire sends every push with
   `mutable-content: 1`, so iOS starts the extension.
@@ -631,7 +631,7 @@ on. The SDK sends the receipts to `track-message-events`.
 - When push analytics is off for the project, the API answers `403 feature_disabled`. The SDK
   drops the receipts and sends no more until the next launch. No error reaches the app.
 
-### Data pushes
+### Foreground pushes without `willPresent`
 
 ```swift
 func application(
@@ -643,7 +643,8 @@ func application(
 }
 ```
 
-It returns at once and never throws, and is safe before `configure` completes.
+It returns at once and never throws, and is safe before `configure` completes. It also counts
+a data push, should you send one; PushFire does not send data pushes today.
 
 ### Set up delivery receipts
 

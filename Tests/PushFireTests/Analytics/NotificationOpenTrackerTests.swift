@@ -407,6 +407,24 @@ extension PushFireFacadeTests {
             await PushFire.shutdown()
         }
 
+        @Test @MainActor func aSecondReportAfterTheFirstWasSentIsNotSentAgain() async throws {
+            // No App Group: only the in-process dedupe can stop the second receipt. The queue
+            // is empty again once the first send succeeds, so it cannot.
+            await PushFire.shutdown()
+            let transport = await install([.ok("{}"), .ok("{}")])
+            let payload: [AnyHashable: Any] = ["pf_mid": "pfm_fg_after_send"]
+
+            PushFire.notificationReceived(userInfo: payload)
+            #expect(await waitUntil { await transport.recorded.count == 1 })
+            // Let the first send finish and empty the queue.
+            try? await Task.sleep(nanoseconds: 150_000_000)
+
+            PushFire.notificationReceived(userInfo: payload)
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            #expect(await transport.recorded.count == 1)
+            await PushFire.shutdown()
+        }
+
         @Test @MainActor func aPushTheExtensionReportedIsNotReportedAgain() async throws {
             await PushFire.shutdown()
             let suite = "pushfire.tests.\(UUID().uuidString)"
@@ -429,13 +447,13 @@ extension PushFireFacadeTests {
             await PushFire.shutdown()
         }
 
-        @Test @MainActor func aDataPushReportedByTheAppIsReportedDelivered() async throws {
+        @Test @MainActor func aPushTheAppReportsItselfIsReportedDelivered() async throws {
             await PushFire.shutdown()
             let transport = await install([.ok("{}")])
 
-            // A silent push in application(_:didReceiveRemoteNotification:...).
-            PushFire.notificationReceived(
-                userInfo: ["aps": ["content-available": 1], "pf_mid": "pfm_data_1"])
+            // A foreground push in application(_:didReceiveRemoteNotification:...), because
+            // the app's notification delegate has no willPresent.
+            PushFire.notificationReceived(userInfo: ["aps": ["alert": "Hi"], "pf_mid": "pfm_ad_1"])
 
             #expect(await waitUntil { await transport.recorded.count == 1 })
             let data = try await transport.requestData(at: 0)

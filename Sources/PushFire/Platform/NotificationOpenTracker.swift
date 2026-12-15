@@ -119,8 +119,9 @@ final class NotificationOpenTracker: NSObject {
 
     private static func warnStopped() {
         PushFireLogger(enabled: true).warning(
-            "The notification delegate changed too often. Automatic open tracking stopped: "
-                + "call PushFire.notificationOpened(from:) in your delegate", nil)
+            "The notification delegate changed too often. Automatic open and foreground "
+                + "delivery tracking stopped: call PushFire.notificationOpened(from:) and "
+                + "PushFire.notificationReceived(userInfo:) in your delegate", nil)
     }
 }
 

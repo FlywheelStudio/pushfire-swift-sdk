@@ -113,7 +113,7 @@ public final class PushFire: Sendable {
     public static func shutdown() async
     public static func notificationOpened(from response: UNNotificationResponse) -> PushFireNotificationOpened?  // nil for the dismiss action
     @discardableResult public static func notificationOpened(userInfo: [AnyHashable: Any]) -> PushFireNotificationOpened
-    public static func notificationReceived(userInfo: [AnyHashable: Any])  // delivered receipt for a data push or a foreground push your delegate handles itself
+    public static func notificationReceived(userInfo: [AnyHashable: Any])  // delivered receipt for a foreground push that reaches application(_:didReceiveRemoteNotification:...) because your delegate has no willPresent
     public var configuration: PushFireConfiguration { get }  // the config this instance was built with
 }
 
@@ -396,11 +396,11 @@ func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive respo
 - `delivered`, app in the foreground: recorded automatically by the same proxy from the app
   delegate's `willPresent` (only when the app's delegate implements `willPresent`; the proxy
   mirrors it so iOS keeps falling back to `application(_:didReceiveRemoteNotification:...)`).
-  The app's delegate still runs and picks the presentation options. For a data (silent) push,
-  or a foreground push with no `willPresent`, call
-  `PushFire.notificationReceived(userInfo:)` in
+  The app's delegate still runs and picks the presentation options. For a foreground push when
+  the app's delegate has no `willPresent`, call `PushFire.notificationReceived(userInfo:)` in
   `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`. Static, returns at
-  once, never throws, safe before `configure`. Ignores a push without `pf_mid`.
+  once, never throws, safe before `configure`. Ignores a push without `pf_mid`. It also counts
+  a data push; PushFire sends none today (the backend never sets `content-available`).
 - One `delivered` per message: in-process dedupe, plus, with `appGroup` set, a claim list in
   the App Group (`pushfire_delivered_message_ids`) shared with the extension. The extension
   runs before iOS shows the push, so it claims first and the app skips.

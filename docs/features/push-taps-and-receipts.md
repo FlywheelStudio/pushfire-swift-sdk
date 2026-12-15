@@ -21,9 +21,10 @@ Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend 
 4. **Foreground delivered receipt** (Unreleased, after 0.5.0). Matches the Flutter SDK, which
    reports `delivered` from `FirebaseMessaging.onMessage`. The proxy's `willPresent` records
    `delivered` (origin `app`) for a push with `pf_mid`, then forwards to the app's delegate.
-   `PushFire.notificationReceived(userInfo:)` does the same for a data (silent) push or a
-   foreground push the app handles in
-   `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`.
+   `PushFire.notificationReceived(userInfo:)` does the same for a foreground push that iOS
+   sends to `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` because the
+   app's delegate has no `willPresent`. It also counts a data push; the backend never sets
+   `content-available`, so PushFire sends none today.
 5. **Capabilities.** The app reports `{pushAnalytics, notificationExtension}` once per change.
 
 ## How it works
@@ -47,8 +48,8 @@ Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend 
 - **Foreground delivery.** `willPresent` only reaches the proxy when the app's delegate
   implements it (the `responds(to:)` mirror stays): without it iOS sends a foreground push to
   `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, and Firebase
-  Messaging does not swizzle `willPresent` for the same reason. That path, and data pushes, are
-  not captured automatically: catching them would need swizzling the app delegate, which
+  Messaging does not swizzle `willPresent` for the same reason. That path (and data pushes,
+  which PushFire does not send today) is not captured automatically: catching them would need swizzling the app delegate, which
   decision 006 rejected. Flutter gets them through FlutterFire's own app delegate hooks.
 - **One delivered per message.** `deliveredMessageIds` in `PushFire` (in-process, like
   `openedMessageIds`). Across processes, `ExtensionSharedStorage.claimDelivery(of:)` keeps the
@@ -105,7 +106,8 @@ API; `NotificationOpenTrackerTests`: proxy in front, forwarding, no app delegate
 methods mirror the app, later delegate rewrapped, rewrap limit, cold-start tap reported once,
 warm tap with the app also calling reported once, dismiss not counted, foreground push
 recorded and forwarded with the app's options, foreground delivered sent, other sender not
-sent, proxy and app call sent once, a push the extension claimed not sent, data push sent),
+sent, proxy and app call sent once, a push the extension claimed not sent, a second `notificationReceived` after the first send
+not sent again, `notificationReceived` sent),
 `MessageAnalyticsServiceTests` (delivered kept offline and flushed, `feature_disabled` stops
 delivered, extension claim skips the app's delivered, app claims for the extension) and `Tests/PushFireNotificationExtensionTests/PushFireNotificationServiceTests.swift` (the
 handler runs once, time expiry, `feature_disabled` stops the process, failed reports go to the App

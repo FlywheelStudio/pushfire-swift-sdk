@@ -460,10 +460,11 @@ public final class PushFire: Sendable {
     ///
     /// You rarely need it. With `PushFireConfiguration.trackNotificationOpens` on (the
     /// default), the SDK already reports every push iOS shows in the foreground through
-    /// your `userNotificationCenter(_:willPresent:withCompletionHandler:)`. Call it from
-    /// `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` to also count
-    /// a data (silent) push, and a foreground push when your notification delegate has no
-    /// `willPresent`:
+    /// your `userNotificationCenter(_:willPresent:withCompletionHandler:)`. When your
+    /// notification delegate has no `willPresent`, iOS sends a foreground push to
+    /// `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` instead: call it
+    /// there. It also counts a data push, should you send one (PushFire does not send data
+    /// pushes today):
     ///
     /// ```swift
     /// func application(

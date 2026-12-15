@@ -20,7 +20,7 @@
 ## Open questions for Erik
 
 - None. The 409 question is decided: option A, decision [005](decisions/005-device-token-exists-adopt-the-device.md).
-- Data (silent) pushes in the foreground need `PushFire.notificationReceived(userInfo:)` in the app delegate. Counting them with no app code would need swizzling the app delegate, which decision 006 rejected. Keep the explicit call?
+- A foreground push in an app whose notification delegate has no `willPresent` goes to the app delegate and needs `PushFire.notificationReceived(userInfo:)` there. Counting it with no app code would need swizzling the app delegate, which decision 006 rejected. Keep the explicit call?
 
 ## Backlog
 
