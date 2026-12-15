@@ -330,6 +330,38 @@ private func makeTagService(
         #expect(await transport.recorded.isEmpty)
     }
 
+    @Test func keysOfOneAnd64CharactersAreAccepted() async throws {
+        let transport = FakeTransport(responses: Array(repeating: .ok("{}"), count: 6))
+        let service = makeTagService(transport: transport)
+
+        for key in ["k", String(repeating: "k", count: 64)] {
+            try await service.addTag(key: key, value: "x")
+            try await service.updateTag(key: key, value: "x")
+            try await service.removeTag(key: key)
+        }
+
+        #expect(await transport.recorded.count == 6)
+        #expect(
+            try await transport.requestData(at: 3)["tagKey"] as? String
+                == String(repeating: "k", count: 64))
+    }
+
+    @Test func keysOfZeroAnd65CharactersAreRefusedForEveryCall() async throws {
+        let transport = FakeTransport(responses: [])
+        let service = makeTagService(transport: transport)
+
+        for key in ["", String(repeating: "k", count: 65)] {
+            await #expect(throws: PushFireError.self) {
+                try await service.addTag(key: key, value: "x")
+            }
+            await #expect(throws: PushFireError.self) {
+                try await service.updateTag(key: key, value: "x")
+            }
+            await #expect(throws: PushFireError.self) { try await service.removeTag(key: key) }
+        }
+        #expect(await transport.recorded.isEmpty)
+    }
+
     @Test func anEmptyOrLongKeyIsRefusedBeforeAnyRequest() async throws {
         let transport = FakeTransport(responses: [])
         let service = makeTagService(transport: transport)

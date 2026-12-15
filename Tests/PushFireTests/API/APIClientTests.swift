@@ -57,6 +57,29 @@ private struct ThrowingTransport: HTTPTransport {
     }
 }
 
+@Test func requestsUseTheConfiguredTimeout() async throws {
+    let transport = FakeTransport(response: .ok("{}"))
+    let client = APIClient(
+        config: PushFireConfiguration(apiKey: "k", timeout: 7),
+        transport: transport,
+        logger: PushFireLogger(enabled: false)
+    )
+
+    try await client.send(.registerDevice, body: Payload(name: "Jane"))
+
+    #expect(await transport.recorded.first?.timeoutInterval == 7)
+}
+
+@Test func theLiveTransportLimitsTheWholeRequest() {
+    let transport = URLSessionTransport(timeout: 7)
+    defer { transport.close() }
+
+    // The resource timeout is the wall-clock limit; the request timeout alone resets on
+    // every byte.
+    #expect(transport.session.configuration.timeoutIntervalForRequest == 7)
+    #expect(transport.session.configuration.timeoutIntervalForResource == 7)
+}
+
 @Test func encodingFailuresCarryTheSystemError() async throws {
     // Reachable from caller-supplied metadata: JSONEncoder rejects a non-finite double.
     let transport = FakeTransport(responses: [])

@@ -12,6 +12,7 @@ final class FakeDeliveryTransport: DeliveryTransport, @unchecked Sendable {
     enum Behavior {
         case status(Int, String)
         case offline
+        case timedOut
         /// Does not return until `release()` is called.
         case hang
     }
@@ -43,6 +44,8 @@ final class FakeDeliveryTransport: DeliveryTransport, @unchecked Sendable {
             return (Data(body.utf8), code)
         case .offline:
             throw URLError(.notConnectedToInternet)
+        case .timedOut:
+            throw URLError(.timedOut)
         case .hang:
             for await _ in gate {}
             return (Data("{}".utf8), 200)
@@ -202,6 +205,122 @@ private func sentBody(_ transport: FakeDeliveryTransport) throws -> [String: Any
     #expect(transport.recorded.isEmpty)
 }
 
+/// Keeps the content objects the handler gets.
+private final class ContentProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [UNNotificationContent] = []
+
+    var contents: [UNNotificationContent] { lock.withLock { stored } }
+
+    func record(_ content: UNNotificationContent) {
+        lock.withLock { stored.append(content) }
+    }
+}
+
+private func richContent(_ userInfo: [AnyHashable: Any]) -> UNNotificationContent {
+    let content = UNMutableNotificationContent()
+    content.title = "Title"
+    content.subtitle = "Subtitle"
+    content.body = "Body"
+    content.badge = 3
+    content.sound = .default
+    content.categoryIdentifier = "reply"
+    content.threadIdentifier = "thread-1"
+    content.targetContentIdentifier = "target-1"
+    content.userInfo = userInfo
+    return content
+}
+
+private func expectUnchanged(
+    _ delivered: UNNotificationContent?, _ sent: UNNotificationContent,
+    sourceLocation: SourceLocation = #_sourceLocation
+) {
+    guard let delivered else {
+        Issue.record("the handler got no content", sourceLocation: sourceLocation)
+        return
+    }
+    #expect(delivered.title == sent.title, sourceLocation: sourceLocation)
+    #expect(delivered.subtitle == sent.subtitle, sourceLocation: sourceLocation)
+    #expect(delivered.body == sent.body, sourceLocation: sourceLocation)
+    #expect(delivered.badge == sent.badge, sourceLocation: sourceLocation)
+    #expect(delivered.sound == sent.sound, sourceLocation: sourceLocation)
+    #expect(delivered.categoryIdentifier == sent.categoryIdentifier, sourceLocation: sourceLocation)
+    #expect(delivered.threadIdentifier == sent.threadIdentifier, sourceLocation: sourceLocation)
+    #expect(
+        delivered.targetContentIdentifier == sent.targetContentIdentifier,
+        sourceLocation: sourceLocation)
+    #expect(delivered.attachments.isEmpty, sourceLocation: sourceLocation)
+    #expect(
+        NSDictionary(dictionary: delivered.userInfo).isEqual(to: sent.userInfo),
+        sourceLocation: sourceLocation)
+}
+
+@Test func contentFromAnotherSenderIsDeliveredUnchanged() async throws {
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+    let probe = ContentProbe()
+    let service = KeyedService()
+    service.transport = transport
+    let content = richContent(["aps": ["alert": "Hi", "mutable-content": 1], "custom": "x"])
+    let request = UNNotificationRequest(identifier: "n1", content: content, trigger: nil)
+
+    service.didReceive(request) { probe.record($0) }
+
+    #expect(probe.contents.count == 1)
+    expectUnchanged(probe.contents.first, content)
+    #expect(transport.recorded.isEmpty)
+}
+
+@Test func aPushFirePushIsDeliveredUnchanged() async throws {
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+    let probe = ContentProbe()
+    let service = KeyedService()
+    service.transport = transport
+    let content = richContent(pushFirePayload.merging(["link": "app://x"]) { $1 })
+    let request = UNNotificationRequest(identifier: "n2", content: content, trigger: nil)
+
+    service.didReceive(request) { probe.record($0) }
+
+    #expect(await waitUntil { probe.contents.count == 1 })
+    expectUnchanged(probe.contents.first, content)
+    #expect(transport.recorded.count == 1)
+}
+
+@Test func aReportThatTimesOutStillShowsTheNotificationAndKeepsTheEvent() async throws {
+    let (storage, suite) = try sharedStorage()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    let transport = FakeDeliveryTransport(.timedOut)
+    let probe = HandlerProbe()
+    let service = KeyedService()
+    service.transport = transport
+    service.storageOverride = storage
+
+    service.didReceive(request(pushFirePayload)) { probe.record($0) }
+
+    #expect(await probe.waitForCall())
+    #expect(storage.drainPendingEvents().count == 1)
+}
+
+@Test func theReportUsesTheTimeoutOfTheSubclass() async throws {
+    final class QuickService: PushFireNotificationService {
+        override init() {
+            super.init()
+            session = DeliverySession()
+        }
+        override var appGroup: String? { nil }
+        override var apiKey: String? { "pf_pk_k" }
+        override var deliveryReportTimeout: TimeInterval { 1.5 }
+    }
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+    let probe = HandlerProbe()
+    let service = QuickService()
+    service.transport = transport
+
+    service.didReceive(request(pushFirePayload)) { probe.record($0) }
+
+    #expect(await probe.waitForCall())
+    #expect(transport.recorded.first?.timeoutInterval == 1.5)
+}
+
 @Test func timeExpiryShowsTheNotificationOneTimeOnly() async throws {
     let transport = FakeDeliveryTransport(.hang)
     let probe = HandlerProbe()
@@ -253,6 +372,50 @@ private func sentBody(_ transport: FakeDeliveryTransport) throws -> [String: Any
             == "https://shared.example.test/functions/v1/track-message-events")
     #expect(sent.value(forHTTPHeaderField: "Authorization") == "Bearer pf_pk_shared")
     #expect(try sentBody(transport)["deviceId"] as? String == "dev_1")
+}
+
+/// A bundle directory whose Info.plist has `values`.
+private func bundle(infoPlist values: [String: String]) throws -> Bundle {
+    let url = FileManager.default.temporaryDirectory
+        .appendingPathComponent("PushFireTests-\(UUID().uuidString).appex")
+    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+    var plist = values
+    plist["CFBundleIdentifier"] = "app.pushfire.tests.\(UUID().uuidString)"
+    let data = try PropertyListSerialization.data(
+        fromPropertyList: plist, format: .xml, options: 0)
+    try data.write(to: url.appendingPathComponent("Info.plist"))
+    return try #require(Bundle(url: url))
+}
+
+@Test func theDefaultAppGroupIsReadFromInfoPlist() async throws {
+    let (storage, suite) = try sharedStorage()
+    defer { UserDefaults.standard.removePersistentDomain(forName: suite) }
+    storage.writeConfig(
+        ExtensionSharedConfig(
+            apiKey: "pf_pk_plist", baseURL: TrackMessageEventsRequest.defaultBaseURL,
+            deviceId: "dev_1"))
+    let transport = FakeDeliveryTransport(.status(200, "{}"))
+    let probe = HandlerProbe()
+    // The base class, no overrides: only the Info.plist names the App Group.
+    let service = PushFireNotificationService()
+    service.session = DeliverySession()
+    service.transport = transport
+    service.infoBundle = try bundle(
+        infoPlist: [PushFireNotificationService.appGroupInfoPlistKey: suite])
+
+    #expect(service.appGroup == suite)
+    service.didReceive(request(pushFirePayload)) { probe.record($0) }
+
+    #expect(await probe.waitForCall())
+    let sent = try #require(transport.recorded.first)
+    #expect(sent.value(forHTTPHeaderField: "Authorization") == "Bearer pf_pk_plist")
+}
+
+@Test func theDefaultAppGroupIsNilWithoutTheInfoPlistKey() throws {
+    let service = PushFireNotificationService()
+    service.infoBundle = try bundle(infoPlist: [:])
+
+    #expect(service.appGroup == nil)
 }
 
 @Test func subclassValuesWinOverTheAppGroup() throws {
@@ -385,4 +548,13 @@ private func sentBody(_ transport: FakeDeliveryTransport) throws -> [String: Any
     #expect(first == .featureDisabled)
     #expect(second == .skipped)
     #expect(transport.recorded.count == 1)
+}
+
+/// Polls `condition` until it is true or three seconds pass.
+private func waitUntil(_ condition: () -> Bool) async -> Bool {
+    for _ in 0..<150 {
+        if condition() { return true }
+        try? await Task.sleep(nanoseconds: 20_000_000)
+    }
+    return false
 }
