@@ -346,6 +346,41 @@ private let loggedIn = Subscriber(id: "sub_1", deviceId: "dev_old", externalId: 
             ])
     }
 
+    @Test func theBackoffStartsAt30SecondsDoublesAndStopsAtOneHour() async throws {
+        let waits: [TimeInterval] = [30, 60, 120, 240, 480, 960, 1920, 3600, 3600]
+        let failedRecovery = [
+            notFound("device_not_found", "Device not found"), registerOK,
+            notFound("device_not_found", "Device not found"),
+        ]
+        let blocked = [notFound("device_not_found", "Device not found")]
+        let h = await makeHarness(
+            responses: Array(waits.map { _ in failedRecovery + blocked }.joined()),
+            store: registeredStore()
+        )
+
+        var now = t0
+        var sent = 0
+        for wait in waits {
+            // A recovery runs and fails: update-device, register-device, update-device.
+            h.clock.set(now)
+            await #expect(throws: PushFireError.self) {
+                try await h.devices.setNotificationEnabled(false)
+            }
+            sent += 3
+            #expect(await h.paths.count == sent, "a recovery runs \(now.timeIntervalSince(t0))s in")
+
+            // One second before the wait ends: only update-device, no recovery.
+            h.clock.set(now.addingTimeInterval(wait - 1))
+            await #expect(throws: PushFireError.self) {
+                try await h.devices.setNotificationEnabled(false)
+            }
+            sent += 1
+            #expect(await h.paths.count == sent, "still backing off \(wait - 1)s after a failure")
+
+            now = now.addingTimeInterval(wait)
+        }
+    }
+
     @Test func gatewayNotFoundDoesNotStartARecovery() async throws {
         let h = await makeHarness(
             responses: [

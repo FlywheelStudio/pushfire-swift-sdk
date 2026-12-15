@@ -1,6 +1,6 @@
 # Session state races and push token conflicts
 
-Version 0.5.0 (PR to `dev`, release pending). Covers issue #16 (state races) and the
+Version 0.5.0, released. Covers issue #16 (state races) and the
 `409 device_token_exists` recovery, decision [005](../decisions/005-device-token-exists-adopt-the-device.md)
 (option A, Erik, 2026-12-07). Ports the React Native and Android beta fixes.
 
@@ -12,7 +12,10 @@ Version 0.5.0 (PR to `dev`, release pending). Covers issue #16 (state races) and
    `logout` wait for a registration in flight.
 3. **Failed logout.** A logout that fails with a network error, 408, 429 or 5xx still clears the
    local session and throws. The SDK saves the request and sends it again on launch, on each
-   foreground, and when `register-device` returns that subscriber. A new login drops it.
+   foreground, and when `register-device` returns that subscriber. A new login sends it once
+   first, then goes on whatever the result: the backend login treats the device's current
+   subscriber as anonymous and would rename or delete it. `reset()` keeps it, also one saved
+   by its own failed logout, so the server still unlinks the old subscriber (as in Flutter).
 4. **First registration.** Foreground registers when no device id is stored.
 5. **409 `device_token_exists`.** When `update-device` refuses a new token because another
    device row has it, the SDK registers the token and adopts the returned device id. It never
@@ -58,10 +61,13 @@ on, backend PR #263, decision 052), `login-subscriber`.
 
 ## Testing
 
-- `Tests/PushFireTests/Services/StateRaceTests.swift` (13 tests): login waits for a
-  registration; stale and current replies; failed logout saved and retried; transient vs final
-  errors; identity error not saved; `subscriber_device_not_found` ends it; login and another
-  subscriber drop it; start retries; foreground registers after a failed first registration.
+- `Tests/PushFireTests/Services/StateRaceTests.swift` (22 tests): login and logout wait for a
+  registration; a reply in flight during a login does not clear the new session or its hash;
+  only the current generation counts; failed (and timed-out) logout saved and retried; transient
+  vs final errors; identity error not saved; `subscriber_device_not_found` ends it; a login
+  sends it first and goes on when it fails; another subscriber drops it; start and foreground
+  retry it; a server move clears the hash and emits `.subscriberLoggedOut`; `reset()` keeps
+  it, also when its logout fails; foreground registers after a failed first registration.
 - `Tests/PushFireTests/Services/DeviceTokenConflictTests.swift` (13 tests): 409 → register →
   adopt; a repeated 409 does not loop; anonymous + other subscriber → detach, no takeover;
   identity 401 on the detach keeps the device and stays anonymous; network failure saved;

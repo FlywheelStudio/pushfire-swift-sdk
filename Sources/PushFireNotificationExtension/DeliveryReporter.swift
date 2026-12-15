@@ -53,6 +53,8 @@ struct DeliveryReporter: Sendable {
         case featureDisabled
         /// Push analytics was already off in this process. No request.
         case skipped
+        /// The app already reported this message as delivered. No request.
+        case alreadyReported
         /// The request failed. The event is kept for the app when storage is available.
         case failed
         /// The API refused the request for a reason a retry cannot fix. Dropped.

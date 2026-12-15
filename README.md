@@ -13,7 +13,7 @@ In Xcode, File → Add Package Dependencies, and enter:
 https://github.com/FlywheelStudio/pushfire-swift-sdk
 ```
 
-Choose "Up to Next Major Version" from `0.5.0`, and add the `PushFire` library. Add
+Choose "Up to Next Major Version" from `0.6.0`, and add the `PushFire` library. Add
 `PushFireFirebaseAuth` or `PushFireSupabaseAuth` as well only if you want subscribers
 logged in automatically from your auth state.
 
@@ -21,7 +21,7 @@ Or in `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.5.0")
+    .package(url: "https://github.com/FlywheelStudio/pushfire-swift-sdk", from: "0.6.0")
 ],
 targets: [
     .target(name: "YourApp", dependencies: [
@@ -115,9 +115,11 @@ PushFire console.
 > binary and use it to send pushes to every subscriber and to read or delete subscriber data.
 > Use the secret key only on your server.
 
-`enableLogging` is meant for development. It writes subscriber external ids, subscriber ids,
-and device ids to the unified system log at `os.Logger`'s `.public` privacy level (request and
-response bodies are logged at `.private`). Leave it off in release builds.
+`enableLogging` is meant for development. It writes PushFire subscriber ids and device ids to
+the unified system log at `os.Logger`'s `.public` privacy level. External ids, auth user ids, tag
+keys and values, and request and response bodies are logged at `.private`, which the system
+shows as `<private>`. The push token and identity hash never appear at `.public`. Leave it off
+in release builds.
 
 `PushFire.shared` throws `PushFireError.notInitialized` until `configure` completes, so
 calls read `try await PushFire.shared.login(...)`. A single `try` covers both the
@@ -165,7 +167,7 @@ retry.
 | `requestNotificationPermission` | `Bool` | `true` | Request the notification permission during `configure`. |
 | `registerWithoutPrompt` | `Bool` | `false` | See below. |
 | `userDefaultsSuiteName` | `String?` | `nil` | `UserDefaults` suite for SDK state. Pass an app-group suite to share state with a Notification Service Extension. |
-| `trackNotificationOpens` | `Bool` | `true` | Record an `opened` receipt for every notification tap without app code. See [Notification taps](#notification-taps). |
+| `trackNotificationOpens` | `Bool` | `true` | Record an `opened` receipt for every notification tap, and a `delivered` receipt for every push shown in the foreground, without app code. See [Notification taps](#notification-taps) and [Push receipts](#push-receipts). |
 | `appGroup` | `String?` | `nil` | The App Group shared with your Notification Service Extension. The SDK writes the API key, the base URL and the device id there for delivery receipts. See [Push receipts](#push-receipts). |
 
 **`registerWithoutPrompt`** only has an effect when `requestNotificationPermission` is
@@ -599,7 +601,7 @@ The SDK keeps the device registered without app code:
   not change the new session.
 - **Failed logout.** If `logout()` fails with a network error, 408, 429 or 5xx, the SDK still
   clears the local session and throws. It keeps the request in the Keychain and sends it again
-  on launch and on foreground, until it succeeds or a new `login` replaces it.
+  on launch, on foreground and before the next `login`, until it succeeds. `reset()` keeps it.
 - **First registration.** If the first `register-device` fails, the SDK tries again when the
   app comes to the foreground.
 
@@ -613,14 +615,38 @@ on. The SDK sends the receipts to `track-message-events`.
 
 - **Opened.** The SDK records it for each tap, with no app code (see
   [Notification taps](#notification-taps)).
-- **Delivered.** iOS runs no app code when a push arrives, so the receipt comes from a
-  Notification Service Extension. PushFire sends every push with `mutable-content: 1`, so iOS
-  starts the extension.
+- **Delivered, app in the foreground.** The SDK records it for each push iOS shows through
+  your `userNotificationCenter(_:willPresent:withCompletionHandler:)`, with no app code (same
+  proxy and same `trackNotificationOpens` switch as taps). Your delegate still decides how the
+  push is shown. When your delegate has no `willPresent`, iOS sends a foreground push to
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` instead: call
+  `PushFire.notificationReceived(userInfo:)` there (see below).
+- **Delivered, app in the background or closed.** iOS runs no app code when a push arrives, so
+  the receipt comes from a Notification Service Extension. PushFire sends every push with
+  `mutable-content: 1`, so iOS starts the extension.
+- Each message is reported delivered one time. With an extension and the same `appGroup` in
+  the app, the extension claims the message in the App Group before iOS shows the push, and the
+  app does not report it again.
 - Only a push that PushFire sent (it carries `pf_mid`) gets a receipt.
 - A receipt that fails with a network error, 408, 429 or 5xx stays in a queue. The app sends it
   on the next launch or foreground.
 - When push analytics is off for the project, the API answers `403 feature_disabled`. The SDK
   drops the receipts and sends no more until the next launch. No error reaches the app.
+
+### Foreground pushes without `willPresent`
+
+```swift
+func application(
+    _ application: UIApplication,
+    didReceiveRemoteNotification userInfo: [AnyHashable: Any]
+) async -> UIBackgroundFetchResult {
+    PushFire.notificationReceived(userInfo: userInfo)
+    return .noData
+}
+```
+
+It returns at once and never throws, and is safe before `configure` completes. It also counts
+a data push, should you send one; PushFire does not send data pushes today.
 
 ### Set up delivery receipts
 
@@ -764,8 +790,9 @@ by `PushFireConfiguration.userDefaultsSuiteName` — under these keys:
   Notification Service Extension) that PushFire accepted.
 
 With `appGroup` set, the group's `UserDefaults` also holds `pushfire_extension_config` (the API
-key, the base URL and the device id) and `pushfire_extension_pending_events` (delivery receipts
-that the extension could not send).
+key, the base URL and the device id), `pushfire_extension_pending_events` (delivery receipts
+that the extension could not send) and `pushfire_delivered_message_ids` (the last 100 message
+ids reported delivered, so the app and the extension report each message one time).
 
 The identity hash is not in `UserDefaults`. The SDK stores it, with the external id it
 belongs to, in the Keychain: a generic-password item with service `app.pushfire.sdk` (plus

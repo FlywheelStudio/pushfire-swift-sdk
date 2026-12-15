@@ -64,12 +64,26 @@ actor MessageAnalyticsService {
             return
         }
         var added = false
-        for event in events where queue.append(event) {
+        for event in events where isFirstReport(of: event) && queue.append(event) {
             added = true
         }
         guard added else { return }
         persist()
         await flush()
+    }
+
+    /// False for a `delivered` event of the app when the notification extension (or an
+    /// earlier call in the app) already claimed the message in the App Group. Without an
+    /// App Group there is nothing to compare, and the backend keeps the first receipt.
+    private func isFirstReport(of event: MessageEvent) -> Bool {
+        guard event.type == .delivered, event.origin == .app, let sharedStorage else {
+            return true
+        }
+        guard sharedStorage.claimDelivery(of: event.messageId) else {
+            logger.info("Push \(event.messageId) already reported as delivered - skipped")
+            return false
+        }
+        return true
     }
 
     // MARK: - Sending

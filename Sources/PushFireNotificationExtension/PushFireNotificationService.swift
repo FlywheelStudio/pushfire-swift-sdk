@@ -152,6 +152,12 @@ public enum PushFireDelivery {
             let target = DeliveryReporter.target(
                 apiKey: apiKey, baseURL: baseURL, storage: storage)
         else { return nil }
+        guard !session.isDisabled else { return .skipped }
+        // The app reports `delivered` for a push it receives in the foreground. Whichever
+        // process claims the message first reports it.
+        if let storage, !storage.claimDelivery(of: messageId) {
+            return .alreadyReported
+        }
 
         let event = MessageEvent(
             messageId: messageId,
@@ -201,7 +207,7 @@ open class PushFireNotificationService: UNNotificationServiceExtension {
     ///
     /// The default reads the `PushFireAppGroup` key of the extension's Info.plist.
     open var appGroup: String? {
-        Bundle.main.object(forInfoDictionaryKey: Self.appGroupInfoPlistKey) as? String
+        infoBundle.object(forInfoDictionaryKey: Self.appGroupInfoPlistKey) as? String
     }
 
     /// The PushFire public key. Override it when the extension has no App Group. A value
@@ -219,6 +225,7 @@ open class PushFireNotificationService: UNNotificationServiceExtension {
     var transport: any DeliveryTransport = URLSessionDeliveryTransport()
     var storageOverride: ExtensionSharedStorage?
     var session: DeliverySession = .shared
+    var infoBundle: Bundle = .main
 
     private let delivery = PendingDelivery()
 

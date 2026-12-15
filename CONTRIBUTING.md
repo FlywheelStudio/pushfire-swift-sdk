@@ -81,10 +81,9 @@ production code purely to satisfy a number, which costs more than it protects:
 - `API/HTTPTransport.swift` — `URLSessionTransport` needs a live network. `APIClient` is
   tested against the `HTTPTransport` protocol via `FakeTransport`, which is the seam that
   exists for exactly this reason.
-- `Logging/PushFireLogger.swift` — writes straight to `os.Logger`, which has no injectable
-  sink. Asserting on it would require either an `OSLogStore` read (entitlement-dependent
-  and flaky) or a logging protocol threaded through every service. Its behaviour is a
-  guard on `enabled` and string interpolation.
+- `OSLogSink` in `Logging/PushFireLogger.swift` — the `os.Logger` writer. `PushFireLogger`
+  takes a `LogSink`, so tests record what each line shows in public and what it marks
+  private; only the final write to `os.Logger` is untested.
 - `PushFire.configure` and `PushFireCore.live` — the live wiring path builds a real
   `URLSession` and Firebase-backed token provider. Tests install a core built from fakes
   through `configureForTesting(core:)`, covering everything downstream.

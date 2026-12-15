@@ -274,6 +274,8 @@ private func waitUntil(
             .ok(#"{"id":"dev_1"}"#),
             .ok(#"{"id":"sub_1"}"#),
             .failure(500, #"{"message":"logout exploded"}"#),
+            // The next login sends the failed logout first.
+            .ok("{}"),
             .ok(#"{"id":"sub_2"}"#),
         ]
     )

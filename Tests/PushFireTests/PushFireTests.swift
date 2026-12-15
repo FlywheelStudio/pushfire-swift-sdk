@@ -52,7 +52,7 @@ struct PushFireFacadeTests {
     @Test func sdkVersionIsSet() async {
         await PushFire.shutdown()
 
-        #expect(PushFire.sdkVersion == "0.5.0")
+        #expect(PushFire.sdkVersion == "0.6.0")
     }
 
     @Test func configuringTwiceKeepsTheFirstInstance() async throws {

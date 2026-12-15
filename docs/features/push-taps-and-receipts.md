@@ -1,6 +1,6 @@
 # Push taps and receipts
 
-Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend contract:
+Version 0.5.0 (foreground delivered: 0.6.0). Issue #15 (tap callback). Backend contract:
 `track-message-events` (backend decision 049, `docs/features/push-analytics.md`), push link
 (backend decision 051, PR #253). Ported from the uncommitted draft in
 `~/Developer/PushFire/sdks/swift-push-analytics`.
@@ -18,7 +18,14 @@ Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend 
    a Notification Service Extension: subclass `PushFireNotificationService`, or call
    `PushFireDelivery.reportDelivery(of:appGroup:apiKey:baseURL:timeout:completion:)` (an `async`
    form exists for async code; a `Task` in `didReceive` does not compile in Swift 6).
-4. **Capabilities.** The app reports `{pushAnalytics, notificationExtension}` once per change.
+4. **Foreground delivered receipt** (0.6.0). Matches the Flutter SDK, which
+   reports `delivered` from `FirebaseMessaging.onMessage`. The proxy's `willPresent` records
+   `delivered` (origin `app`) for a push with `pf_mid`, then forwards to the app's delegate.
+   `PushFire.notificationReceived(userInfo:)` does the same for a foreground push that iOS
+   sends to `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)` because the
+   app's delegate has no `willPresent`. It also counts a data push; the backend never sets
+   `content-available`, so PushFire sends none today.
+5. **Capabilities.** The app reports `{pushAnalytics, notificationExtension}` once per change.
 
 ## How it works
 
@@ -38,6 +45,20 @@ Version 0.5.0 (PR to `dev`, release pending). Issue #15 (tap callback). Backend 
   - Firebase Messaging swizzles one delegate at a time (`FIRMessagingRemoteNotificationsProxy`):
     when the proxy goes in, it unswizzles the app's class and swizzles the proxy class, so it
     handles each notification one time.
+- **Foreground delivery.** `willPresent` only reaches the proxy when the app's delegate
+  implements it (the `responds(to:)` mirror stays): without it iOS sends a foreground push to
+  `application(_:didReceiveRemoteNotification:fetchCompletionHandler:)`, and Firebase
+  Messaging does not swizzle `willPresent` for the same reason. That path (and data pushes,
+  which PushFire does not send today) is not captured automatically: catching them would need swizzling the app delegate, which
+  decision 006 rejected. Flutter gets them through FlutterFire's own app delegate hooks.
+- **One delivered per message.** `deliveredMessageIds` in `PushFire` (in-process, like
+  `openedMessageIds`). Across processes, `ExtensionSharedStorage.claimDelivery(of:)` keeps the
+  last 100 ids in `pushfire_delivered_message_ids`. The extension claims before it sends (after
+  the per-process `feature_disabled` check); `MessageAnalyticsService.record` claims each
+  app-origin `delivered` event and drops it when the id is taken. The extension runs before iOS
+  shows the push, so it claims first. The claim is read-modify-write, not atomic across
+  processes; the backend keeps the first receipt per message and type anyway. Without an App
+  Group there is no cross-process dedupe.
 - **One count per message.** `PushFire.recordMessageEvent` keeps the message ids already opened
   in this process (`openedMessageIds`) and skips a second `opened`. The proxy and the app's own
   `notificationOpened(from:)` call for the same tap send one receipt.
@@ -83,9 +104,15 @@ subclass), the App Group `group.app.pushfire.example`, the URL scheme `pushfiree
 `Tests/PushFireTests/Analytics/` (queue, payload, core types, extension detector, service, tap
 API; `NotificationOpenTrackerTests`: proxy in front, forwarding, no app delegate, optional
 methods mirror the app, later delegate rewrapped, rewrap limit, cold-start tap reported once,
-warm tap with the app also calling reported once, dismiss not counted) and `Tests/PushFireNotificationExtensionTests/PushFireNotificationServiceTests.swift` (the
+warm tap with the app also calling reported once, dismiss not counted, foreground push
+recorded and forwarded with the app's options, foreground delivered sent, other sender not
+sent, proxy and app call sent once, a push the extension claimed not sent, a second `notificationReceived` after the first send
+not sent again, `notificationReceived` sent),
+`MessageAnalyticsServiceTests` (delivered kept offline and flushed, `feature_disabled` stops
+delivered, extension claim skips the app's delivered, app claims for the extension) and `Tests/PushFireNotificationExtensionTests/PushFireNotificationServiceTests.swift` (the
 handler runs once, time expiry, `feature_disabled` stops the process, failed reports go to the App
-Group).
+Group, the extension claims the message, a message the app claimed is not sent, the claim list
+keeps the newest 100).
 
 ## Unproven
 
@@ -99,6 +126,10 @@ Group).
   was made.
 - The extension running and its delivery receipt reaching the backend: needs a real device and
   a real APNs push. The simulator log showed no extension run.
+
+- Foreground delivery on a device: `willPresent` through the proxy with Firebase Messaging
+  swizzling, and the extension's claim being visible to the app in the same second, are covered
+  by unit tests only.
 
 ## Gotchas
 
